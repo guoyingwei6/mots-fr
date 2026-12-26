@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180">
+  <rect width="180" height="180" rx="34" fill="#1D3E8A" />
+  <rect x="12" y="12" width="156" height="156" rx="24" fill="none" stroke="#F8F5EF" stroke-opacity="0.16" stroke-width="2" />
+  <text
+    x="78"
+    y="122"
+    text-anchor="middle"
+    font-family="Georgia, 'Times New Roman', serif"
+    font-weight="700"
+    font-size="102"
+    fill="#F8F5EF"
+    letter-spacing="-2"
+  >M</text>
+  <circle cx="143" cy="113" r="10" fill="#9E2A47" />
+</svg>

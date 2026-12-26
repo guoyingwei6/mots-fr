@@ -1,0 +1,22 @@
+[Unit]
+Description=Mots French Vocabulary Backend Service
+After=network.target
+
+[Service]
+Type=simple
+User=mots
+Group=mots
+WorkingDirectory=/opt/mots-fr
+EnvironmentFile=/etc/default/mots-fr
+ExecStart=/usr/bin/python3 /opt/mots-fr/server/vps_server.py
+Restart=on-failure
+RestartSec=3
+MemoryMax=128M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/mots-fr
+
+[Install]
+WantedBy=multi-user.target

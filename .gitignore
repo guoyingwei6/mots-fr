@@ -1,0 +1,17 @@
+.cache/
+.build/
+media/
+dist/
+client/dist/
+client/node_modules/
+node_modules/
+*.db
+*.db-shm
+*.db-wal
+*.apkg
+.env
+.env.*
+__pycache__/
+*.pyc
+.DS_Store
+wrangler.jsonc

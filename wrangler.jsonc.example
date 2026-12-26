@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mots-fr",
+  "main": "workers/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./client/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/media/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "mots-fr",
+      "database_id": "<YOUR_D1_DATABASE_ID>",
+      "migrations_dir": "./migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA",
+      "bucket_name": "mots-fr-media"
+    }
+  ],
+  "vars": {
+    "DEV_MODE": "0"
+  }
+  // Never store APP_PASSCODE here; configure it via:
+  // wrangler secret put APP_PASSCODE
+}

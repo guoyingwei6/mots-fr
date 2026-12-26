@@ -1,0 +1,388 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Merriweather";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/merriweather-latin-400-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Merriweather";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/merriweather-latin-700-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Schibsted Grotesk";
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url("/fonts/schibsted-grotesk-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA,
+    U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193,
+    U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Schibsted Grotesk";
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url("/fonts/schibsted-grotesk-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF,
+    U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020,
+    U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-serif: "Merriweather", "Schibsted Grotesk", Georgia, "Times New Roman", serif;
+  --font-sans: "Schibsted Grotesk", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #F8F5EF;
+  --surface: #FFFEFC;
+  --surface-subtle: #EFEAE0;
+  --fg: #151820;
+  --muted: #565B68;
+  --border: #E3DDD1;
+  --border-strong: #C9C1B2;
+  --accent: #1D3E8A;
+  --accent-hover: #152E69;
+  --accent-fg: #FFFEFC;
+  --accent-soft: rgba(29, 62, 138, 0.09);
+  --masc: #1D3E8A;
+  --masc-soft: rgba(29, 62, 138, 0.09);
+  --fem: #9E2A47;
+  --fem-soft: rgba(158, 42, 71, 0.09);
+  --ok: #1F5F40;
+  --ok-soft: rgba(31, 95, 64, 0.1);
+  --warn: #8A4B0E;
+  --warn-soft: rgba(138, 75, 14, 0.1);
+  --danger: #9E2A47;
+  --danger-soft: rgba(158, 42, 71, 0.1);
+  --heat-0: #EAE4D8;
+  --heat-1: #C4D2EE;
+  --heat-2: #86A3DD;
+  --heat-3: #4569B8;
+  --heat-4: #1D3E8A;
+  --chart-review: #4F73C8;
+  --shadow-sm: 0 1px 2px rgba(21, 24, 32, 0.05);
+  --shadow-md: 0 10px 28px rgba(21, 24, 32, 0.09), 0 2px 6px rgba(21, 24, 32, 0.04);
+  --shadow-lg: 0 20px 50px rgba(21, 24, 32, 0.16), 0 3px 10px rgba(21, 24, 32, 0.06);
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --text-sm: 13px;
+  --text-base: 15px;
+  --text-lg: 18px;
+}
+
+html.dark {
+  color-scheme: dark;
+  --bg: #0E1117;
+  --surface: #151A24;
+  --surface-subtle: #1D2432;
+  --fg: #ECEEF3;
+  --muted: #98A1B3;
+  --border: #242C3B;
+  --border-strong: #364258;
+  --accent: #7EA8FF;
+  --accent-hover: #9ABAFF;
+  --accent-fg: #0E1117;
+  --accent-soft: rgba(126, 168, 255, 0.14);
+  --masc: #7EA8FF;
+  --masc-soft: rgba(126, 168, 255, 0.14);
+  --fem: #F28BA5;
+  --fem-soft: rgba(242, 139, 165, 0.14);
+  --ok: #6CCB9A;
+  --ok-soft: rgba(108, 203, 154, 0.14);
+  --warn: #EDB86F;
+  --warn-soft: rgba(237, 184, 111, 0.14);
+  --danger: #F28BA5;
+  --danger-soft: rgba(242, 139, 165, 0.14);
+  --heat-0: #1D2432;
+  --heat-1: #24385D;
+  --heat-2: #35548F;
+  --heat-3: #567EC9;
+  --heat-4: #7EA8FF;
+  --chart-review: #4A78D6;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.42);
+  --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.56);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+.mots-app-shell {
+  height: 100vh;
+  height: 100dvh;
+  width: 100%;
+  padding-top: env(safe-area-inset-top);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+body {
+  font-family: "Schibsted Grotesk", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: var(--text-base);
+  line-height: 1.55;
+  color: var(--fg);
+  background-color: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  caret-color: var(--accent);
+  overflow-x: clip;
+}
+
+::selection {
+  background-color: var(--accent-soft);
+  color: var(--fg);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+.font-display {
+  font-family: "Merriweather", "Schibsted Grotesk", Georgia, "Times New Roman", serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.mots-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.mots-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.mots-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.mots-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.mots-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--muted);
+}
+
+/* Masked Chinese meaning blur effect */
+.mask-blur {
+  filter: blur(6px);
+  user-select: none;
+  opacity: 0.45;
+  transition: filter 180ms var(--ease-out-expo), opacity 180ms var(--ease-out-expo);
+}
+
+.mask-host:hover .mask-blur,
+.mask-host:focus-within .mask-blur,
+.mask-blur[data-revealed="true"] {
+  filter: blur(0);
+  opacity: 1;
+  user-select: auto;
+}
+
+@keyframes mots-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes mots-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes mots-drawer-right {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes mots-drawer-left {
+  from {
+    transform: translateX(-24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes mots-sheet-up {
+  from {
+    transform: translateY(28px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.anim-fade-in {
+  animation: mots-fade-in 180ms var(--ease-out-expo) both;
+}
+
+.anim-panel-in {
+  animation: mots-panel-in 220ms var(--ease-out-expo) both;
+}
+
+.anim-drawer-right {
+  animation: mots-drawer-right 220ms var(--ease-out-expo) both;
+}
+
+.anim-drawer-left {
+  animation: mots-drawer-left 220ms var(--ease-out-expo) both;
+}
+
+.anim-sheet-up {
+  animation: mots-sheet-up 240ms var(--ease-out-expo) both;
+}
+
+/* Example bold highlight */
+.ex-highlight {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.ex-highlight-fem {
+  color: var(--fem);
+  font-weight: 700;
+}
+
+/* Interactive French word lookup inside example sentences */
+.mots-link-word {
+  cursor: pointer;
+  border-radius: 3px;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 0.2em;
+  transition: color 120ms var(--ease-out-expo), text-decoration-color 120ms var(--ease-out-expo);
+}
+
+.mots-link-word:hover {
+  color: var(--accent);
+  text-decoration-color: var(--accent);
+}
+
+/* Unified 4-button FSRS rating tones */
+.mots-grade-again {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
+  background-color: var(--surface);
+  transition: background-color 150ms var(--ease-out-expo), border-color 150ms var(--ease-out-expo), color 150ms var(--ease-out-expo);
+}
+
+.mots-grade-again:hover:not(:disabled) {
+  color: var(--danger);
+  background-color: var(--danger-soft);
+  border-color: var(--danger);
+}
+
+.mots-grade-hard {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 32%, var(--border));
+  background-color: var(--surface);
+  transition: background-color 150ms var(--ease-out-expo), border-color 150ms var(--ease-out-expo), color 150ms var(--ease-out-expo);
+}
+
+.mots-grade-hard:hover:not(:disabled) {
+  color: var(--warn);
+  background-color: var(--warn-soft);
+  border-color: var(--warn);
+}
+
+.mots-grade-good {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+  background-color: var(--surface);
+  transition: background-color 150ms var(--ease-out-expo), border-color 150ms var(--ease-out-expo), color 150ms var(--ease-out-expo);
+}
+
+.mots-grade-good:hover:not(:disabled) {
+  color: var(--accent);
+  background-color: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+/* Hide scrollbars cleanly where horizontal nav needs compact layout */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.mots-list-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 66px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .mask-blur {
+    transition: none;
+  }
+}
