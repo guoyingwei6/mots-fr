@@ -4,6 +4,7 @@ import {
   Loader2,
   RotateCw,
   Search,
+  Undo2,
   Volume2,
   X,
 } from "lucide-react";
@@ -58,6 +59,9 @@ interface WordListPaneProps {
   onToggleRowReveal: (slug: string) => void;
   onPrefetchWord: (slug: string) => void;
   onQuickReview: (item: WordListItem, rating: ReviewRating) => void;
+  onUndo?: () => void;
+  canUndo?: boolean;
+  isUndoing?: boolean;
   onLoadMore: () => void;
   onRetry: () => void;
   onAudioError?: () => void;
@@ -322,6 +326,9 @@ export function WordListPane({
   onToggleRowReveal,
   onPrefetchWord,
   onQuickReview,
+  onUndo,
+  canUndo = false,
+  isUndoing = false,
   onLoadMore,
   onRetry,
   onAudioError,
@@ -547,13 +554,31 @@ export function WordListPane({
               );
             })}
           </div>
-          <span className="text-[13px] text-[var(--muted)] tabular-nums whitespace-nowrap shrink-0">
-            {searchPending
-              ? "检索中…"
-              : isSearching
-                ? `已显示 ${items.length}`
-                : `${activeTabWordCount} 词`}
-          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onUndo && canUndo && (
+              <button
+                type="button"
+                disabled={isUndoing}
+                onClick={onUndo}
+                title="撤销上一步 (Z)"
+                aria-label="撤销上一步操作（快捷键 Z 或 Ctrl+Z）"
+                className="min-[960px]:hidden w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[var(--muted)] hover:text-[var(--fg)] hover:bg-[var(--surface-subtle)] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-[background-color,color,opacity] duration-150"
+              >
+                {isUndoing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Undo2 className="w-3.5 h-3.5" strokeWidth={1.85} />
+                )}
+              </button>
+            )}
+            <span className="text-[13px] text-[var(--muted)] tabular-nums whitespace-nowrap shrink-0">
+              {searchPending
+                ? "检索中…"
+                : isSearching
+                  ? `已显示 ${items.length}`
+                  : `${activeTabWordCount} 词`}
+            </span>
+          </div>
         </div>
 
         {/* Scope & queue switcher when viewing Due */}

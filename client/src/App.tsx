@@ -20,6 +20,7 @@ import {
   saveStarBooks,
   setUnauthorizedHandler,
   submitWordReview,
+  submitWordUndo,
 } from "./lib/api";
 import {
   playAudio,
@@ -48,6 +49,7 @@ import type {
   WordListItem,
   WordScope,
   WordTab,
+  WordUndoPayload,
 } from "./lib/types";
 import { Header } from "./components/Header";
 import { LoginView } from "./components/LoginView";
@@ -112,6 +114,36 @@ interface InFlightDetailEntry {
   promise: Promise<WordDetail>;
   ver: number;
   controller: AbortController;
+}
+
+interface UndoRecord {
+  opId: number;
+  slug: string;
+  rating: ReviewRating;
+  prevIndex: number;
+  prevWordItem: WordListItem | null;
+  prevDetailItem: WordDetail | null;
+  wasSelected: boolean;
+  prevSelectedSlug: string | null;
+  wasFlashRevealed: boolean;
+  wasRowRevealed: boolean;
+  prevHadSessionReviewed: boolean;
+  prevHadConfirmedReviewed: boolean;
+  targetTab: WordTab;
+  targetDueMode: DueMode;
+  targetSearching: boolean;
+  targetFilterGen: number;
+  deltaMastered: number;
+  deltaLearning: number;
+  deltaDue: number;
+  deltaTodayDone: number;
+  targetBookSlug: string;
+  reviewDayKey: string;
+  addedToWords: boolean;
+  addedToDirectOnly: boolean;
+  removedFromWords: boolean;
+  removedFromDirectOnly: boolean;
+  tokenPromise: Promise<WordUndoPayload | null>;
 }
 
 function readAutoPlay(): boolean {
@@ -244,7 +276,11 @@ export function App() {
   const [revealedSlugs, setRevealedSlugs] = useState<Set<string>>(
     () => new Set()
   );
+  const revealedSlugsRef = useRef<Set<string>>(revealedSlugs);
+  revealedSlugsRef.current = revealedSlugs;
   const [viewMode, setViewMode] = useState<ViewMode>("list");
+  const viewModeRef = useRef<ViewMode>(viewMode);
+  viewModeRef.current = viewMode;
 
   // Responsive check (>= 960px desktop persistent detail pane)
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
@@ -373,6 +409,15 @@ export function App() {
   );
   const pendingSlugsRef = useRef<Set<string>>(new Set());
   const pendingRequestsRef = useRef<Map<string, string>>(new Map());
+
+  // Single-step undo state
+  const [undoRecord, setUndoRecord] = useState<UndoRecord | null>(null);
+  const undoRecordRef = useRef<UndoRecord | null>(null);
+  undoRecordRef.current = undoRecord;
+  const [isUndoing, setIsUndoing] = useState(false);
+  const isUndoingRef = useRef(false);
+  isUndoingRef.current = isUndoing;
+  const undoOpIdRef = useRef(0);
 
   // Overlays
   const [phonicsOpen, setPhonicsOpen] = useState(false);
@@ -607,6 +652,9 @@ export function App() {
     pendingRequestsRef.current.clear();
     pendingSlugsRef.current.clear();
     removedSinceFetchRef.current.clear();
+    undoOpIdRef.current += 1;
+    undoRecordRef.current = null;
+    isUndoingRef.current = false;
 
     const resetDayKey = shanghaiStudyDateKey(Math.floor(Date.now() / 1000));
     studyDayKeyRef.current = resetDayKey;
@@ -664,6 +712,8 @@ export function App() {
     setDetailLoading(false);
     setDetailError(null);
     setPendingSlugs(new Set());
+    setUndoRecord(null);
+    setIsUndoing(false);
     setFcRevealedSlug(null);
     setRevealedSlugs(new Set());
     setStats(null);
@@ -1914,6 +1964,8 @@ export function App() {
             })();
 
       const hadReviewed = sessionReviewedSlugsRef.current.has(slug);
+      const prevHadConfirmedReviewed =
+        confirmedReviewedSlugsRef.current.has(slug);
       sessionReviewedSlugsRef.current.add(slug);
 
       const requestId = createRequestId();
@@ -1923,11 +1975,15 @@ export function App() {
       detailVersionRef.current.set(slug, reviewDetailVer);
       const myAdvanceOp = options.advance ? ++lastAdvanceOpRef.current : 0;
 
+      const prevIndex = wordsRef.current.findIndex((w) => w.slug === slug);
       const prevWordItem =
-        wordsRef.current.find((w) => w.slug === slug) ?? null;
+        prevIndex >= 0 ? wordsRef.current[prevIndex] : null;
       const prevDetailItem = detailLruRef.current.get(slug) ?? null;
       const prevSelectedSlug = effectiveSelectedSlugRef.current;
+      const wasSelected = prevSelectedSlug === slug;
       const prevRevealedSlug = fcRevealedSlugRef.current;
+      const wasFlashRevealed = prevRevealedSlug === slug;
+      const wasRowRevealed = revealedSlugsRef.current.has(slug);
 
       const currentTab = tabRef.current;
       const currentDueMode = effectiveDueModeRef.current;
@@ -2134,6 +2190,44 @@ export function App() {
         }
       }
 
+      const opId = ++undoOpIdRef.current;
+      let resolveUndoToken: (token: WordUndoPayload | null) => void = () => {};
+      let resolvedUndoToken: WordUndoPayload | null = null;
+      const tokenPromise = new Promise<WordUndoPayload | null>((resolve) => {
+        resolveUndoToken = resolve;
+      });
+      const nextUndoRecord: UndoRecord = {
+        opId,
+        slug,
+        rating,
+        prevIndex,
+        prevWordItem,
+        prevDetailItem,
+        wasSelected,
+        prevSelectedSlug,
+        wasFlashRevealed,
+        wasRowRevealed,
+        prevHadSessionReviewed: hadReviewed,
+        prevHadConfirmedReviewed,
+        targetTab: currentTab,
+        targetDueMode: currentDueMode,
+        targetSearching: currentSearching,
+        targetFilterGen: reqFilterGen,
+        deltaMastered,
+        deltaLearning,
+        deltaDue,
+        deltaTodayDone,
+        targetBookSlug,
+        reviewDayKey,
+        addedToWords,
+        addedToDirectOnly,
+        removedFromWords,
+        removedFromDirectOnly,
+        tokenPromise,
+      };
+      undoRecordRef.current = nextUndoRecord;
+      setUndoRecord(nextUndoRecord);
+
       if (options.advance) {
         advanceAfterReview(slug, predictedWillLeave);
       }
@@ -2147,6 +2241,12 @@ export function App() {
           takenDuration.sec > 0 ? takenDuration.sec : undefined
         );
         if (reqSessionGen !== sessionGenRef.current) return;
+
+        resolvedUndoToken = res.undo ?? null;
+        if (!res.undo && undoRecordRef.current?.opId === opId) {
+          undoRecordRef.current = null;
+          setUndoRecord(null);
+        }
 
         if (rating === "unmaster") {
           confirmedReviewedSlugsRef.current.delete(slug);
@@ -2227,21 +2327,15 @@ export function App() {
           }
         }
 
-        if (!options.advance) {
-          if (rating === "master") pushToast("已标记为掌握。", "success");
-          else if (rating === "unmaster") pushToast("已移出已掌握。", "info");
-          else if (rating === "enqueue")
-            pushToast("已加入待复习队列。", "success");
-          else if (rating === "good" && res.memory.isMastered)
-            pushToast("已保持掌握状态。", "success");
-        } else if (rating === "enqueue") {
-          pushToast("已加入待复习队列。", "success");
-        }
-
         scheduleBooksRefresh(false);
       } catch (err) {
         if (reqSessionGen !== sessionGenRef.current) return;
         if (pendingRequestsRef.current.get(slug) !== requestId) return;
+
+        if (undoRecordRef.current?.opId === opId) {
+          undoRecordRef.current = null;
+          setUndoRecord(null);
+        }
 
         if (
           takenDuration.sec > 0 &&
@@ -2355,6 +2449,7 @@ export function App() {
             scheduleBooksRefresh(false);
           }
         }
+        resolveUndoToken(resolvedUndoToken);
       }
     },
     [
@@ -2371,6 +2466,552 @@ export function App() {
 
   const handleReviewRef = useRef(handleReview);
   handleReviewRef.current = handleReview;
+
+  // Single-step undo: awaits in-flight review token so fast D -> Z works seamlessly
+  const handleUndo = useCallback(async () => {
+    const record = undoRecordRef.current;
+    if (!record || isUndoingRef.current) return;
+
+    const reqSessionGen = sessionGenRef.current;
+    isUndoingRef.current = true;
+    setIsUndoing(true);
+
+    let lockedSlug = false;
+    try {
+      const token = await record.tokenPromise;
+      if (
+        !token ||
+        reqSessionGen !== sessionGenRef.current ||
+        undoRecordRef.current?.opId !== record.opId ||
+        pendingSlugsRef.current.has(record.slug)
+      ) {
+        if (
+          !token &&
+          reqSessionGen === sessionGenRef.current &&
+          undoRecordRef.current?.opId === record.opId
+        ) {
+          undoRecordRef.current = null;
+          setUndoRecord(null);
+        }
+        return;
+      }
+
+      lockedSlug = true;
+      pendingSlugsRef.current.add(record.slug);
+      setPendingSlugs((prev) => {
+        const next = new Set(prev);
+        next.add(record.slug);
+        return next;
+      });
+
+      const undoDetailVer = (detailVersionRef.current.get(record.slug) ?? 0) + 1;
+      detailVersionRef.current.set(record.slug, undoDetailVer);
+
+      const sameFilter = record.targetFilterGen === filterGenRef.current;
+      const undoNowSec = Math.floor(Date.now() / 1000);
+      setRenderNowSec(undoNowSec);
+
+      // Snapshot post-review state so failed undo POST can revert accurately
+      const postReviewWordIndex = wordsRef.current.findIndex(
+        (w) => w.slug === record.slug
+      );
+      const postReviewWordItem =
+        postReviewWordIndex >= 0 ? wordsRef.current[postReviewWordIndex] : null;
+      const postReviewDetailItem = detailLruRef.current.get(record.slug) ?? null;
+      const postReviewSelectedSlug = effectiveSelectedSlugRef.current;
+      const postReviewFlashRevealedSlug = fcRevealedSlugRef.current;
+      const postReviewRowRevealed = revealedSlugsRef.current.has(record.slug);
+      const postReviewHadSessionReviewed = sessionReviewedSlugsRef.current.has(
+        record.slug
+      );
+      const postReviewHadConfirmedReviewed =
+        confirmedReviewedSlugsRef.current.has(record.slug);
+      const postReviewWasRemovedSinceFetch = removedSinceFetchRef.current.has(
+        record.slug
+      );
+
+      // Restore session flags
+      if (record.prevHadSessionReviewed) {
+        sessionReviewedSlugsRef.current.add(record.slug);
+      } else {
+        sessionReviewedSlugsRef.current.delete(record.slug);
+      }
+      if (record.prevHadConfirmedReviewed) {
+        confirmedReviewedSlugsRef.current.add(record.slug);
+      } else {
+        confirmedReviewedSlugsRef.current.delete(record.slug);
+      }
+
+      // Restore active study duration buffer (capped at MAX_ACTIVE_BUFFER_MS)
+      let restoredDurationMs = 0;
+      let restoredDurationDateKey = "";
+      if (
+        token.appliedDurationSec > 0 &&
+        activeBufferDateRef.current === token.studyDate
+      ) {
+        const beforeMs = activeBufferMsRef.current;
+        const afterMs = Math.min(
+          MAX_ACTIVE_BUFFER_MS,
+          beforeMs + token.appliedDurationSec * 1000
+        );
+        activeBufferMsRef.current = afterMs;
+        restoredDurationMs = afterMs - beforeMs;
+        restoredDurationDateKey = token.studyDate;
+      }
+
+      // Restore today tracker & todayDone accounting for hadOtherTodayStudy
+      const tracker = studiedTodayTrackerRef.current;
+      const prevTrackerHadWord = tracker.words.has(record.slug);
+      const prevTrackerHadDirectOnly = tracker.directOnlyWords.has(record.slug);
+      let undoDeltaTodayDone = 0;
+      const matchesReviewDay =
+        studyDayKeyRef.current === record.reviewDayKey &&
+        tracker.dateKey === record.reviewDayKey;
+
+      if (matchesReviewDay) {
+        if (token.hadOtherTodayStudy) {
+          if (record.addedToDirectOnly) {
+            tracker.directOnlyWords.delete(record.slug);
+          }
+          if (record.removedFromWords) {
+            tracker.words.add(record.slug);
+          }
+          if (record.removedFromDirectOnly) {
+            tracker.directOnlyWords.add(record.slug);
+          }
+          if (record.deltaTodayDone < 0) {
+            undoDeltaTodayDone = -record.deltaTodayDone;
+          }
+        } else {
+          if (record.addedToWords) tracker.words.delete(record.slug);
+          if (record.addedToDirectOnly) {
+            tracker.directOnlyWords.delete(record.slug);
+          }
+          if (record.removedFromWords) tracker.words.add(record.slug);
+          if (record.removedFromDirectOnly) {
+            tracker.directOnlyWords.add(record.slug);
+          }
+          undoDeltaTodayDone = -record.deltaTodayDone;
+        }
+      }
+
+      if (undoDeltaTodayDone !== 0) {
+        setTodayDone((prev) => Math.max(0, prev + undoDeltaTodayDone));
+      }
+      if (record.deltaMastered !== 0) {
+        setTotalMastered((prev) => Math.max(0, prev - record.deltaMastered));
+      }
+      if (record.deltaDue !== 0) {
+        setGlobalDueCount((prev) => Math.max(0, prev - record.deltaDue));
+      }
+      if (record.deltaLearning !== 0) {
+        setGlobalLearningCount((prev) =>
+          Math.max(0, prev - record.deltaLearning)
+        );
+      }
+      if (
+        record.targetBookSlug &&
+        (record.deltaMastered !== 0 ||
+          record.deltaDue !== 0 ||
+          record.deltaLearning !== 0)
+      ) {
+        setBooks((prev) =>
+          prev.map((b) =>
+            b.slug === record.targetBookSlug
+              ? {
+                  ...b,
+                  masteredCount: Math.max(
+                    0,
+                    b.masteredCount - record.deltaMastered
+                  ),
+                  dueCount: Math.max(0, b.dueCount - record.deltaDue),
+                  learningCount: Math.max(
+                    0,
+                    b.learningCount - record.deltaLearning
+                  ),
+                }
+              : b
+          )
+        );
+      }
+
+      if (sameFilter && !record.targetSearching && record.targetTab !== "all") {
+        removedSinceFetchRef.current.delete(record.slug);
+      }
+
+      if (pendingAdvanceRef.current?.slug === record.slug) {
+        pendingAdvanceRef.current = null;
+      }
+
+      if (sameFilter && record.prevWordItem) {
+        const restoredItem = record.prevWordItem;
+        if (
+          !record.targetSearching &&
+          record.targetTab === "due" &&
+          record.targetDueMode === "queue"
+        ) {
+          queueMutationGenRef.current += 1;
+          queueDirtyRef.current = true;
+          setWords((prev) => {
+            const rest = prev.filter((w) => w.slug !== record.slug);
+            return insertWordInQueueOrder(rest, restoredItem, undoNowSec);
+          });
+        } else {
+          setWords((prev) => {
+            if (prev.some((w) => w.slug === record.slug)) {
+              return prev.map((w) =>
+                w.slug === record.slug ? restoredItem : w
+              );
+            }
+            const insertAt = Math.min(Math.max(0, record.prevIndex), prev.length);
+            return [
+              ...prev.slice(0, insertAt),
+              restoredItem,
+              ...prev.slice(insertAt),
+            ];
+          });
+        }
+      }
+
+      if (record.prevDetailItem) {
+        setDetailLru(record.slug, record.prevDetailItem);
+        if (
+          effectiveSelectedSlugRef.current === record.slug ||
+          (record.wasSelected && sameFilter && record.prevWordItem)
+        ) {
+          setActiveDetail(record.prevDetailItem);
+        }
+      }
+
+      setRevealedSlugs((prev) => {
+        const has = prev.has(record.slug);
+        if (record.wasRowRevealed === has) return prev;
+        const next = new Set(prev);
+        if (record.wasRowRevealed) next.add(record.slug);
+        else next.delete(record.slug);
+        return next;
+      });
+
+      let undoSelectionOp: number | null = null;
+      if (record.wasSelected && sameFilter && record.prevWordItem) {
+        undoSelectionOp = ++lastAdvanceOpRef.current;
+        setSelectedSlug(record.slug);
+        setFcRevealedSlug(record.wasFlashRevealed ? record.slug : null);
+        if (viewModeRef.current === "list") {
+          window.requestAnimationFrame(() => {
+            document
+              .querySelector(`[data-word-slug="${record.slug}"]`)
+              ?.scrollIntoView({ block: "nearest" });
+          });
+        }
+      }
+
+      const revertDurationAndFlags = () => {
+        if (
+          restoredDurationMs > 0 &&
+          activeBufferDateRef.current === restoredDurationDateKey
+        ) {
+          activeBufferMsRef.current = Math.max(
+            0,
+            activeBufferMsRef.current - restoredDurationMs
+          );
+        }
+        const curTracker = studiedTodayTrackerRef.current;
+        if (
+          studyDayKeyRef.current === record.reviewDayKey &&
+          curTracker.dateKey === record.reviewDayKey
+        ) {
+          if (prevTrackerHadWord) curTracker.words.add(record.slug);
+          else curTracker.words.delete(record.slug);
+          if (prevTrackerHadDirectOnly) {
+            curTracker.directOnlyWords.add(record.slug);
+          } else {
+            curTracker.directOnlyWords.delete(record.slug);
+          }
+        }
+        if (postReviewHadSessionReviewed) {
+          sessionReviewedSlugsRef.current.add(record.slug);
+        } else {
+          sessionReviewedSlugsRef.current.delete(record.slug);
+        }
+        if (postReviewHadConfirmedReviewed) {
+          confirmedReviewedSlugsRef.current.add(record.slug);
+        } else {
+          confirmedReviewedSlugsRef.current.delete(record.slug);
+        }
+      };
+
+      try {
+        const res = await submitWordUndo(record.slug, token);
+        if (reqSessionGen !== sessionGenRef.current) return;
+
+        const nowSec = Math.floor(Date.now() / 1000);
+        setRenderNowSec(nowSec);
+        const restoredMemSummary = {
+          isMastered: res.memory.isMastered,
+          fsrsState: res.memory.fsrsState,
+          dueAt: res.memory.dueAt,
+          stability: res.memory.stability,
+        };
+
+        if (record.targetFilterGen === filterGenRef.current) {
+          const stayInCurrentTab = shouldStayInTab(
+            record.targetTab,
+            record.targetDueMode,
+            restoredMemSummary,
+            nowSec
+          );
+          if (!record.targetSearching && record.targetTab !== "all") {
+            if (stayInCurrentTab) {
+              removedSinceFetchRef.current.delete(record.slug);
+            } else {
+              removedSinceFetchRef.current.add(record.slug);
+            }
+          }
+          if (
+            !record.targetSearching &&
+            record.targetTab === "due" &&
+            record.targetDueMode === "queue"
+          ) {
+            queueMutationGenRef.current += 1;
+            queueDirtyRef.current = true;
+            setWords((prev) => {
+              const target = prev.find((w) => w.slug === record.slug);
+              const rest = prev.filter((w) => w.slug !== record.slug);
+              if (!target) return prev;
+              const updatedTarget = { ...target, memory: restoredMemSummary };
+              return stayInCurrentTab
+                ? insertWordInQueueOrder(rest, updatedTarget, nowSec)
+                : rest;
+            });
+          } else {
+            setWords((prev) => {
+              const updated = prev.map((w) =>
+                w.slug === record.slug
+                  ? { ...w, memory: restoredMemSummary }
+                  : w
+              );
+              return record.targetSearching || stayInCurrentTab
+                ? updated
+                : updated.filter((w) => w.slug !== record.slug);
+            });
+          }
+        } else {
+          setWords((prev) =>
+            prev.some((w) => w.slug === record.slug)
+              ? prev.map((w) =>
+                  w.slug === record.slug
+                    ? { ...w, memory: restoredMemSummary }
+                    : w
+                )
+              : prev
+          );
+          void loadWordsFirstPageRef.current();
+        }
+
+        if ((detailVersionRef.current.get(record.slug) ?? 0) === undoDetailVer) {
+          const existingDetail = detailLruRef.current.get(record.slug);
+          if (existingDetail) {
+            const updatedDetail: WordDetail = {
+              ...existingDetail,
+              memory: res.memory,
+              previews: res.previews,
+            };
+            setDetailLru(record.slug, updatedDetail);
+            if (effectiveSelectedSlugRef.current === record.slug) {
+              setActiveDetail(updatedDetail);
+            }
+          } else if (effectiveSelectedSlugRef.current === record.slug) {
+            void loadDetail(record.slug, true);
+          }
+        }
+
+        if (undoRecordRef.current?.opId === record.opId) {
+          undoRecordRef.current = null;
+          setUndoRecord(null);
+        }
+        scheduleBooksRefresh(false);
+      } catch (err) {
+        if (reqSessionGen !== sessionGenRef.current) return;
+        if (err instanceof ApiError && err.status === 401) return;
+
+        if (err instanceof ApiError && err.status === 409) {
+          if (undoRecordRef.current?.opId === record.opId) {
+            undoRecordRef.current = null;
+            setUndoRecord(null);
+          }
+          revertDurationAndFlags();
+          if (
+            (detailVersionRef.current.get(record.slug) ?? 0) === undoDetailVer
+          ) {
+            if (postReviewDetailItem) {
+              setDetailLru(record.slug, postReviewDetailItem);
+            } else {
+              detailLruRef.current.delete(record.slug);
+            }
+          }
+          pushToast("学习记录已在其他页面更新，正在刷新。", "info");
+          scheduleBooksRefresh(true);
+          void loadWordsFirstPageRef.current();
+          if (effectiveSelectedSlugRef.current === record.slug) {
+            void loadDetail(record.slug, true);
+          }
+          return;
+        }
+
+        // Revert optimistic undo state and keep undoRecord for retry
+        revertDurationAndFlags();
+        if (
+          undoDeltaTodayDone !== 0 &&
+          studyDayKeyRef.current === record.reviewDayKey
+        ) {
+          setTodayDone((prev) => Math.max(0, prev - undoDeltaTodayDone));
+        }
+        if (record.deltaMastered !== 0) {
+          setTotalMastered((prev) => Math.max(0, prev + record.deltaMastered));
+        }
+        if (record.deltaDue !== 0) {
+          setGlobalDueCount((prev) => Math.max(0, prev + record.deltaDue));
+        }
+        if (record.deltaLearning !== 0) {
+          setGlobalLearningCount((prev) =>
+            Math.max(0, prev + record.deltaLearning)
+          );
+        }
+        if (
+          record.targetBookSlug &&
+          (record.deltaMastered !== 0 ||
+            record.deltaDue !== 0 ||
+            record.deltaLearning !== 0)
+        ) {
+          setBooks((prev) =>
+            prev.map((b) =>
+              b.slug === record.targetBookSlug
+                ? {
+                    ...b,
+                    masteredCount: Math.max(
+                      0,
+                      b.masteredCount + record.deltaMastered
+                    ),
+                    dueCount: Math.max(0, b.dueCount + record.deltaDue),
+                    learningCount: Math.max(
+                      0,
+                      b.learningCount + record.deltaLearning
+                    ),
+                  }
+                : b
+            )
+          );
+        }
+        if (sameFilter && !record.targetSearching && record.targetTab !== "all") {
+          if (postReviewWasRemovedSinceFetch) {
+            removedSinceFetchRef.current.add(record.slug);
+          } else {
+            removedSinceFetchRef.current.delete(record.slug);
+          }
+        }
+        if (sameFilter) {
+          if (postReviewWordItem) {
+            if (
+              !record.targetSearching &&
+              record.targetTab === "due" &&
+              record.targetDueMode === "queue"
+            ) {
+              queueMutationGenRef.current += 1;
+              queueDirtyRef.current = true;
+              const revertNowSec = Math.floor(Date.now() / 1000);
+              setWords((prev) => {
+                const rest = prev.filter((w) => w.slug !== record.slug);
+                return insertWordInQueueOrder(
+                  rest,
+                  postReviewWordItem,
+                  revertNowSec
+                );
+              });
+            } else {
+              setWords((prev) => {
+                if (prev.some((w) => w.slug === record.slug)) {
+                  return prev.map((w) =>
+                    w.slug === record.slug ? postReviewWordItem : w
+                  );
+                }
+                const insertAt = Math.min(
+                  Math.max(0, postReviewWordIndex),
+                  prev.length
+                );
+                return [
+                  ...prev.slice(0, insertAt),
+                  postReviewWordItem,
+                  ...prev.slice(insertAt),
+                ];
+              });
+            }
+          } else {
+            setWords((prev) => prev.filter((w) => w.slug !== record.slug));
+          }
+        }
+        if (
+          (detailVersionRef.current.get(record.slug) ?? 0) === undoDetailVer
+        ) {
+          if (postReviewDetailItem) {
+            setDetailLru(record.slug, postReviewDetailItem);
+            if (effectiveSelectedSlugRef.current === record.slug) {
+              setActiveDetail(postReviewDetailItem);
+            }
+          } else {
+            detailLruRef.current.delete(record.slug);
+            if (effectiveSelectedSlugRef.current === record.slug) {
+              setActiveDetail(null);
+            }
+          }
+        }
+        setRevealedSlugs((prev) => {
+          const has = prev.has(record.slug);
+          if (postReviewRowRevealed === has) return prev;
+          const next = new Set(prev);
+          if (postReviewRowRevealed) next.add(record.slug);
+          else next.delete(record.slug);
+          return next;
+        });
+        if (
+          record.wasSelected &&
+          sameFilter &&
+          undoSelectionOp !== null &&
+          undoSelectionOp === lastAdvanceOpRef.current
+        ) {
+          setSelectedSlug(postReviewSelectedSlug);
+          setFcRevealedSlug(postReviewFlashRevealedSlug);
+        }
+        pushToast(
+          err instanceof Error
+            ? `撤销失败：${err.message}`
+            : "撤销失败，请稍后重试。",
+          "error"
+        );
+      }
+    } finally {
+      if (reqSessionGen === sessionGenRef.current) {
+        if (lockedSlug) {
+          pendingSlugsRef.current.delete(record.slug);
+          setPendingSlugs((prev) => {
+            if (!prev.has(record.slug)) return prev;
+            const next = new Set(prev);
+            next.delete(record.slug);
+            return next;
+          });
+        }
+        isUndoingRef.current = false;
+        setIsUndoing(false);
+        if (
+          pendingSlugsRef.current.size === 0 &&
+          booksDirtyRef.current &&
+          booksRefreshTimerRef.current === null
+        ) {
+          scheduleBooksRefresh(false);
+        }
+      }
+    }
+  }, [loadDetail, pushToast, scheduleBooksRefresh, setDetailLru]);
 
   // Logout
   const handleLogout = useCallback(async () => {
@@ -2587,6 +3228,33 @@ export function App() {
 
     function onKeyDown(e: KeyboardEvent) {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+
+      const blockingModalOpen =
+        Boolean(lightbox) ||
+        manageBooksOpen ||
+        statsOpen ||
+        phonicsOpen ||
+        booksDrawerOpen;
+
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        (e.key === "z" || e.key === "Z")
+      ) {
+        if (
+          blockingModalOpen ||
+          isTextInputElement(e.target) ||
+          e.repeat ||
+          !undoRecordRef.current
+        ) {
+          return;
+        }
+        e.preventDefault();
+        void handleUndo();
+        return;
+      }
+
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       if (e.key === "Escape") {
@@ -2621,15 +3289,19 @@ export function App() {
         return;
       }
 
-      const blockingModalOpen =
-        Boolean(lightbox) ||
-        manageBooksOpen ||
-        statsOpen ||
-        phonicsOpen ||
-        booksDrawerOpen;
-
       if (blockingModalOpen) return;
-      if (isTextInputElement(e.target) || (!isDesktop && detailDrawerOpen)) {
+      if (isTextInputElement(e.target)) {
+        return;
+      }
+
+      if (e.key === "z" || e.key === "Z") {
+        if (e.repeat || !undoRecordRef.current) return;
+        e.preventDefault();
+        void handleUndo();
+        return;
+      }
+
+      if (!isDesktop && detailDrawerOpen) {
         return;
       }
 
@@ -2780,6 +3452,7 @@ export function App() {
     moveSelection,
     markStudyActivity,
     handleAudioError,
+    handleUndo,
   ]);
 
   const currentBookLabel =
@@ -2898,6 +3571,9 @@ export function App() {
             onToggleRowReveal={handleToggleRowReveal}
             onPrefetchWord={prefetchDetail}
             onQuickReview={handleQuickReview}
+            onUndo={handleUndo}
+            canUndo={Boolean(undoRecord)}
+            isUndoing={isUndoing}
             onLoadMore={handleLoadMore}
             onRetry={handleRetryWords}
             onAudioError={handleAudioError}
@@ -2911,6 +3587,8 @@ export function App() {
             pendingReview={Boolean(
               effectiveSelectedSlug && pendingSlugs.has(effectiveSelectedSlug)
             )}
+            canUndo={Boolean(undoRecord)}
+            isUndoing={isUndoing}
             isDrawerMode={!isDesktop}
             drawerOpen={detailDrawerOpen}
             nowSec={renderNowSec}
@@ -2918,6 +3596,7 @@ export function App() {
             onCloseDrawer={handleCloseDrawer}
             onRetry={handleRetryDetail}
             onReview={handleDetailReview}
+            onUndo={handleUndo}
             onLookupWord={handleLookupFromDetail}
             onOpenImage={handleOpenImage}
             onAudioError={handleAudioError}
@@ -2939,6 +3618,8 @@ export function App() {
             submitting={Boolean(
               selectedItem && pendingSlugs.has(selectedItem.slug)
             )}
+            canUndo={Boolean(undoRecord)}
+            isUndoing={isUndoing}
             onReveal={() => {
               if (selectedItem) {
                 markStudyActivity();
@@ -2955,6 +3636,7 @@ export function App() {
                 });
               }
             }}
+            onUndo={handleUndo}
             onLookupWord={handleLookupFromDetail}
             onRetryDetail={handleRetryDetail}
             onRetryQueue={handleRetryWords}
@@ -2981,6 +3663,9 @@ export function App() {
             onSelectBook={(slug) => {
               markStudyActivity();
               writeLastBook(slug);
+              undoOpIdRef.current += 1;
+              undoRecordRef.current = null;
+              setUndoRecord(null);
               setActiveBookSlug(slug);
               setDueScope("book");
               setTab("all");

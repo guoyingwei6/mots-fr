@@ -7,6 +7,7 @@ import {
   Loader2,
   Maximize2,
   Turtle,
+  Undo2,
   Volume2,
 } from "lucide-react";
 import type { ReviewRating, WordDetail, WordListItem } from "../lib/types";
@@ -114,10 +115,13 @@ interface FlashcardStageProps {
   loadingQueue: boolean;
   queueError: string | null;
   submitting: boolean;
+  canUndo?: boolean;
+  isUndoing?: boolean;
   onReveal: () => void;
   onPrev: () => void;
   onNext: () => void;
   onRate: (rating: ReviewRating) => void;
+  onUndo?: () => void;
   onLookupWord: (term: string) => void;
   onRetryDetail: () => void;
   onRetryQueue: () => void;
@@ -138,10 +142,13 @@ export function FlashcardStage({
   loadingQueue,
   queueError,
   submitting,
+  canUndo = false,
+  isUndoing = false,
   onReveal,
   onPrev,
   onNext,
   onRate,
+  onUndo,
   onLookupWord,
   onRetryDetail,
   onRetryQueue,
@@ -262,13 +269,31 @@ export function FlashcardStage({
               <ChevronRight className="w-4 h-4" strokeWidth={1.8} />
             </button>
           </div>
-          <span
-            className={`tabular-nums ${
-              memBadge.isDue ? "text-[var(--accent)] font-medium" : ""
-            }`}
-          >
-            {statusText}
-          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span
+              className={`tabular-nums ${
+                memBadge.isDue ? "text-[var(--accent)] font-medium" : ""
+              }`}
+            >
+              {statusText}
+            </span>
+            {onUndo && (
+              <button
+                type="button"
+                disabled={!canUndo || isUndoing}
+                onClick={onUndo}
+                title="撤销上一步 (Z)"
+                aria-label="撤销上一步操作（快捷键 Z 或 Ctrl+Z）"
+                className="w-8 h-8 min-[640px]:w-7 min-[640px]:h-7 rounded-[7px] inline-flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)] hover:bg-[var(--surface-subtle)] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-[background-color,color,opacity] duration-150"
+              >
+                {isUndoing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Undo2 className="w-3.5 h-3.5" strokeWidth={1.85} />
+                )}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Scrollable main flashcard surface keeps bottom bar visible above fold */}

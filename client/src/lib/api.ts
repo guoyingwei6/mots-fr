@@ -5,9 +5,11 @@ import type {
   ReviewRating,
   ReviewResponse,
   StatsResponse,
+  UndoResponse,
   WordDetail,
   WordScope,
   WordTab,
+  WordUndoPayload,
   WordsResponse,
 } from "./types";
 
@@ -201,6 +203,19 @@ export function submitWordReview(
     {
       method: "POST",
       body: JSON.stringify(body),
+    }
+  );
+}
+
+export function submitWordUndo(
+  slug: string,
+  undo: WordUndoPayload
+): Promise<UndoResponse> {
+  return request<UndoResponse>(
+    `/api/words/${encodeURIComponent(slug)}/undo`,
+    {
+      method: "POST",
+      body: JSON.stringify(undo),
     }
   );
 }

@@ -6,6 +6,7 @@ import {
   Loader2,
   Maximize2,
   Turtle,
+  Undo2,
   Volume2,
   X,
 } from "lucide-react";
@@ -156,6 +157,8 @@ interface WordDetailPaneProps {
   error: string | null;
   masked: boolean;
   pendingReview: boolean;
+  canUndo?: boolean;
+  isUndoing?: boolean;
   isDrawerMode: boolean;
   drawerOpen: boolean;
   nowSec: number;
@@ -163,6 +166,7 @@ interface WordDetailPaneProps {
   onCloseDrawer: () => void;
   onRetry: () => void;
   onReview: (slug: string, rating: ReviewRating) => void;
+  onUndo?: () => void;
   onLookupWord: (term: string) => void;
   onOpenImage: (src: string, alt: string) => void;
   onAudioError?: () => void;
@@ -174,6 +178,8 @@ export function WordDetailPane({
   error,
   masked,
   pendingReview,
+  canUndo = false,
+  isUndoing = false,
   isDrawerMode,
   drawerOpen,
   nowSec,
@@ -181,6 +187,7 @@ export function WordDetailPane({
   onCloseDrawer,
   onRetry,
   onReview,
+  onUndo,
   onLookupWord,
   onOpenImage,
   onAudioError,
@@ -307,6 +314,23 @@ export function WordDetailPane({
             <span className="flex-1 text-[15px] font-medium text-[var(--fg)] truncate">
               词条详情
             </span>
+          )}
+
+          {onUndo && (
+            <button
+              type="button"
+              disabled={!canUndo || isUndoing}
+              onClick={onUndo}
+              title="撤销上一步 (Z)"
+              aria-label="撤销上一步操作（快捷键 Z 或 Ctrl+Z）"
+              className="w-9 h-9 rounded-[8px] shrink-0 inline-flex items-center justify-center border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)] hover:bg-[var(--surface-subtle)] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-[background-color,color,opacity] duration-150"
+            >
+              {isUndoing ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Undo2 className="w-4 h-4" strokeWidth={1.85} />
+              )}
+            </button>
           )}
 
           {isDrawerMode && (

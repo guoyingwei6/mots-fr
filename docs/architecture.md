@@ -13,7 +13,8 @@
 | `server/fsrs.py` | 简化 FSRS 三档调度、东八区 `04:00` 学习日对齐、`enqueue_memory` 入队、自动毕业与中文间隔标签 |
 | `server/vps_server.py` | 标准库多线程 HTTP 服务、连接池、会话与词条缓存、单 RTT `/api/bootstrap`、统计去重与专注时长聚合、`DEV_MODE=1` 静态与 Range 媒体直出 |
 | `client/` | React 19 + Vite 6 + TypeScript + Tailwind CSS v4 前端 |
-| `deploy/` | VPS `systemd` 服务单元、Nginx 反向代理与 `mots-progress-v2` 备份脚本 |
+| `deploy/` | VPS `systemd` 服务单元、自动部署脚本与定时器（`mots-autodeploy.sh`、`mots-fr-autodeploy.{service,timer}`）、Nginx 反向代理与 `mots-progress-v2` 备份脚本 |
+| `.github/workflows/build-release.yml` | GitHub Actions 预检、前端构建并发布滚动 `latest-build` Release |
 | `scripts/` | 跨平台词库构建脚本（`build_mots_dataset.py`）及历史 D1 导出脚本（`export_d1_sql.py` 未同步本次更新） |
 | `workers/`、`wrangler.jsonc.example` | Cloudflare Workers + D1 + R2 备用迁移模板（未同步本次更新） |
 
@@ -40,7 +41,7 @@
 
 VPS 后端启动时自动执行幂等建表与建索引语句，旧库升级无需人工运行 SQL 迁移。
 
-## 3. 简化 FSRS 与东八区 `04:00` 换日
+## 3. 简化 FSRS、单步撤销与东八区 `04:00` 换日
 
 `server/fsrs.py` 采用更贴合日常背词节奏的简化 FSRS 参数，并将所有按天调度统一锚定东八区（UTC+8）凌晨 `04:00` 学习日换日线：
 
@@ -52,7 +53,10 @@ VPS 后端启动时自动执行幂等建表与建索引语句，旧库升级无�
 - **自动毕业**：评分为 `good` 且满足 `reps >= 2` 与 `stability >= 21` 时，自动置 `isMastered = 1`，界面预览标签显示 `X天·毕业`。
 - **直接掌握与保持**：手动标记掌握（`master`，默认 `+30 天`）与已掌握词继续选 `good`（保持）的到期时间同样对齐 `04:00` 换日线。
 - **快捷入队（`enqueue`）**：保留将新词快速送入当前复习队列（`dueAt = now`，状态由 `NEW` 转为 `LEARNING`），不递增 `reps` / `lapses`。
-- **幂等保护**：复习写入均在 `BEGIN IMMEDIATE` 事务内校验 `ReviewLog.requestId` 唯一性；相同 `requestId` 重试直接返回当前状态，若对应不同 `wordSlug` 或 `rating` 则返回 `409`。
+- **幂等保护与单步撤销（`POST /api/words/<slug>/undo`）**：
+  - 复习写入在 `BEGIN IMMEDIATE` 事务内校验 `ReviewLog.requestId` 唯一性；首次成功时在响应中返回 `undo` 令牌（含 `requestId`、`expectedVersion`、`prevMemory`、`studyDate`、`appliedDurationSec`、`hadOtherTodayStudy`），幂等重放时 `undo` 为 `null`（不同 `wordSlug` 或 `rating` 返回 `409`）。
+  - `POST /api/words/<slug>/undo` 在 `BEGIN IMMEDIATE` 事务内以 `WHERE "wordSlug" = ? AND "version" = ?` 执行原子版本校验（冲突返回 `409`）：若原记录为空则删除 `WordMemory` 行，否则精确写回 `prevMemory`；同时删除对应 `ReviewLog` 记录，并在 `appliedDurationSec > 0` 时对 `StudyDaily.durationSec` 执行 `MAX(0, "durationSec" - ?)` 扣减。
+  - 前端维护单步 `undoRecord`（含延迟 `tokenPromise` 以支持快速 `D → Z`），结合 `hadOtherTodayStudy` 准确维护当日去重计数与 `activeBufferMsRef` 专注时长缓冲；常规评分/掌握成功不再弹 toast，仅保留异常、冲突与非评分提示。
 
 ## 4. 统计聚合与防挂机专注时长
 
@@ -60,13 +64,13 @@ VPS 后端启动时自动执行幂等建表与建索引语句，旧库升级无�
 
 - `/api/stats` 直接从 `ReviewLog` 按东八区 `04:00` 学习日对词条去重，并使用 SQLite 窗口函数拆分每日**新学**与**复习**数量。
 - 连续学习天数（streak）基于完整历史学习日计算，**不做窗口截断**。
-- 趋势与热力图固定输出 **186 天**窗口，并与 `StudyDaily` 合并展示每日专注时长。
+- 后端同时返回 `firstStudyDate`（取 `ReviewLog` 与 `StudyDaily` 中不晚于今日的最早有效学习日），并从 `min(today - 185, firstStudyDate)` 连续输出至 `today`，**不设 186 天上限**，以完整支撑热力图与「全部」趋势曲线。
 - `/api/bootstrap` 与 `/api/books` 同步返回 `todayDone`（当前学习日已完成词数），供顶栏「今日 N」胶囊即时展示。
 
 ### 4.2 `StudyDaily` 防挂机计时口径
 
 - **前端采集**：仅累计相邻有效交互间隔 `<= 60s` 的时段；页面切至后台时暂停计时；单次上报上限 `300s`。
-- **后端落库**：每次上报受 `requestId` 幂等保护，重复重试不会重复累加到 `StudyDaily.durationSec`。
+- **后端落库**：每次上报受 `requestId` 幂等保护，重复重试不会重复累加到 `StudyDaily.durationSec`；单步撤销时会按 `appliedDurationSec` 原子扣减对应学习日时长。
 
 ## 5. VPS 后端并发、缓存与安全设计
 
@@ -80,12 +84,13 @@ VPS 后端启动时自动执行幂等建表与建索引语句，旧库升级无�
 
 ## 6. 前端体验、音频回退与性能优化
 
-### 6.1 统计面板与移动端适配
+### 6.1 统计面板、单步撤销入口与移动端适配
 
 - 桌面及平板（`>= 640px`）顶栏展示「今日 N」胶囊，点击直达「学习统计 / 偏好设置」双页签面板，包含：
   - 6 项概览卡
   - 26 周带月轴/周轴的塞纳河蓝 SVG 热力图
-  - 14 / 30 / 90 天堆叠柱状图、累计曲线与专注时长趋势图
+  - 趋势图将**累计曲线**置首并设为默认（其次为堆叠柱状与专注时长）；时间范围支持 `14 天 / 30 天 / 90 天 / 全部`。`全部` 自 `firstStudyDate` 起算无上限；`全部` 或跨年区间自动显示 `YYYY-MM-DD` 日期并放宽横轴刻度间距（`> 90` 天动态收窄柱宽），累计读数精简为 `${startBaseCum} → ${lastCum} 词（净增 +${netGain} 词）`。
+- 闪卡（`FlashcardStage`）、详情页（`WordDetailPane`）及窄屏 `< 960px` 词表栏提供克制的 `Undo2` 单步撤销按钮，配合 `Z / Ctrl+Z（⌘Z）` 快捷键随时撤销上一步评分或掌握。
 - 移动端使用 `100dvh` 搭配 `safe-area-inset` 全组件底部留白；窄屏（`< 640px`）隐藏 `<kbd>` 键帽，评分按钮增高至 `h-11` 且居中对齐。
 - 闪卡正面不提供看图提示按钮或正面提示图；移动端未揭晓状态仅保留全宽「揭晓释义」按钮，揭晓后自动展示词条配图。
 
@@ -101,13 +106,16 @@ VPS 后端启动时自动执行幂等建表与建索引语句，旧库升级无�
 - 当前词条主插画设置 `fetchPriority="high"`，优先抢占首屏带宽。
 - 连续评分采用**本地乐观更新 + `1.5s` 防抖校准**，降低高频刷词时的等待感；页签处于后台时仅标脏，待切回前台后再与后端同步。
 
-## 7. 备份格式
+## 7. 备份格式与免 Node 自动部署
 
-`deploy/mots-backup.sh` 采用 `mots-progress-v2` 格式，通过 SQLite 只读连接（`mode=ro`）与内存 `backup()` API 生成一致性快照，压缩输出 `WordMemory`、`ReviewLog`、`StarBook`、`StudyDaily` 四张表为 `json.gz`（对尚无 `StudyDaily` 表的旧库自动兼容导出 `[]`）。详见 [部署与升级指南](deployment.md)。
+- **一致性备份**：`deploy/mots-backup.sh` 采用 `mots-progress-v2` 格式，通过 SQLite 只读连接（`mode=ro`）与内存 `backup()` API 生成一致性快照，压缩输出 `WordMemory`、`ReviewLog`、`StarBook`、`StudyDaily` 四张表为 `json.gz`（对尚无 `StudyDaily` 表的旧库自动兼容导出 `[]`）。
+- **GitHub 单一事实源 + VPS 免 Node 自动部署**：
+  - `.github/workflows/build-release.yml` 在 `push` 到 `main`（或手动触发）时执行 Python / Shell / TypeScript 预检与前端构建，打包 `mots-fr-bundle.tar.gz` 与 `mots-fr-manifest.json`，并按**先包后清单**顺序覆盖滚动 GitHub Release `latest-build`。
+  - VPS 上 `deploy/mots-fr-autodeploy.timer` 每 2 分钟触发 `deploy/mots-autodeploy.sh`（使用 `flock` 互斥、Release CDN URL 拉取、SHA-256 严格校验、`py_compile` 检查、`.next` / `.prev` 原子切换及重启失败自动回滚），绝不触碰 `/var/lib/mots-fr` 与 `/etc/default/mots-fr`。详见 [部署与升级指南](deployment.md)。
 
 ## 8. 备用迁移模板（未同步）
 
-`workers/worker.ts`、`workers/fsrs.ts`、`wrangler.jsonc.example` 与 `scripts/export_d1_sql.py` 对应早期版本的 Cloudflare Workers + D1 + R2 契约，目前未与 VPS 主力代码同步。若后续需要重新启用边缘部署，需先补齐 `0002_study_daily.sql`、简化 FSRS 与 `04:00` 学习日逻辑、`/api/stats` 窗口函数去重、`todayDone` 及专注时长幂等上报接口。
+`workers/worker.ts`、`workers/fsrs.ts`、`wrangler.jsonc.example` 与 `scripts/export_d1_sql.py` 对应早期版本的 Cloudflare Workers + D1 + R2 契约，目前未与 VPS 主力代码同步。若后续需要重新启用边缘部署，需先补齐 `0002_study_daily.sql`、简化 FSRS 与 `04:00` 学习日逻辑、单步撤销接口、`/api/stats` 窗口函数去重与 `firstStudyDate`、`todayDone` 及专注时长幂等上报接口。
 
 ## 9. 离线构建与许可边界
 
@@ -116,5 +124,5 @@ VPS 后端启动时自动执行幂等建表与建索引语句，旧库升级无�
   - 比利时补充词条文本（`data/belgium_curated.json`）随仓库提供；仅在 macOS 且具备 `say` + `ffmpeg`（且未传 `--skip-tts`）时合成离线 MP3，Linux / Windows 或合成失败时自动跳过并将音频路径留空，运行时由前端浏览器法语 Web Speech TTS 回退朗读。
   - 构建产物 `.build/mots.db` 与 `.build/media/` 已被 `.gitignore` 排除，不随仓库分发。参数与步骤详见 [部署与升级指南](deployment.md#离线构建词库跨平台)。
 - **代码与第三方数据许可分离**：
-  - 本仓库源代码（前后端、SQL 迁移与构建/部署脚本）采用 **AGPL-3.0** 协议开源（见根目录 [LICENSE](../LICENSE)）。
-  - `LICENSE` 不覆盖第三方词库与媒体数据：法语核心词库与录音源自 [`bonorca/the-only-french-deck`](https://github.com/bonorca/the-only-french-deck)（**CC BY-NC-SA 4.0**），跨语种插画源自 [`designfuchen/word-atlas`](https://github.com/designfuchen/word-atlas)（**CC BY 4.0**）；包含上述第三方数据的构建产物不得用于任何商业目的或闭源再分发。
+  - 本仓库源代码（前后端、SQL 迁移、CI 工作流与构建/部署脚本）采用 **PolyForm-Noncommercial-1.0.0** 协议（见根目录 [LICENSE](../LICENSE)）：允许个人/非商业阅读、学习、修改与自部署，未经版权方许可禁止任何商业用途。
+  - `LICENSE` 不覆盖第三方词库与媒体数据：法语核心词库与录音源自 [`bonorca/the-only-french-deck`](https://github.com/bonorca/the-only-french-deck)（**CC BY-NC-SA 4.0**），跨语种插画源自 [`designfuchen/word-atlas`](https://github.com/designfuchen/word-atlas)（**CC BY 4.0**）；包含上述第三方数据的构建产物不得用于任何商业目的。

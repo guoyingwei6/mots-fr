@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll GitHub Release for Mots French Vocabulary Auto-Deploy
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=2min
+RandomizedDelaySec=15s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

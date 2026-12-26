@@ -26,8 +26,8 @@ interface StatsModalProps {
 }
 
 type ModalTab = "stats" | "prefs";
-type ChartType = "daily" | "cumulative" | "duration";
-type TrendRange = 14 | 30 | 90;
+type ChartType = "cumulative" | "daily" | "duration";
+type TrendRange = 14 | 30 | 90 | "all";
 
 const MODAL_TABS: { id: ModalTab; label: string }[] = [
   { id: "stats", label: "学习统计" },
@@ -35,12 +35,12 @@ const MODAL_TABS: { id: ModalTab; label: string }[] = [
 ];
 
 const CHART_TYPES: { id: ChartType; label: string }[] = [
-  { id: "daily", label: "每日词数" },
   { id: "cumulative", label: "累计曲线" },
+  { id: "daily", label: "每日词数" },
   { id: "duration", label: "每日时长" },
 ];
 
-const TREND_RANGES: TrendRange[] = [14, 30, 90];
+const TREND_RANGES: TrendRange[] = [14, 30, 90, "all"];
 
 const THEME_OPTIONS: { id: ThemeMode; label: string }[] = [
   { id: "system", label: "跟随系统" },
@@ -54,6 +54,7 @@ const SHORTCUTS: { keys: string; desc: string }[] = [
   { keys: "Space", desc: "播音或揭晓闪卡" },
   { keys: "A/S/D · 1/2/3", desc: "忘了 / 模糊 / 记得" },
   { keys: "F / 4 / M", desc: "直接掌握 / 取消" },
+  { keys: "Z / ⌘Z", desc: "撤销上一步评分或掌握" },
   { keys: "H", desc: "开关中文遮罩自测" },
   { keys: "R", desc: "切换 0.75× 原调慢速" },
   { keys: "/", desc: "打开并聚焦搜索" },
@@ -252,7 +253,7 @@ export function StatsModal({
   onClose,
 }: StatsModalProps) {
   const [activeTab, setActiveTab] = useState<ModalTab>("stats");
-  const [chartType, setChartType] = useState<ChartType>("daily");
+  const [chartType, setChartType] = useState<ChartType>("cumulative");
   const [trendRange, setTrendRange] = useState<TrendRange>(30);
   const [selectedHeatDate, setSelectedHeatDate] = useState<string | null>(null);
   const [hoveredHeatDate, setHoveredHeatDate] = useState<string | null>(null);
@@ -515,7 +516,18 @@ export function StatsModal({
 
   const trend = useMemo(() => {
     const allDays = stats?.days ?? [];
-    const series = allDays.slice(-trendRange);
+    let series: StatsDay[];
+    if (trendRange === "all") {
+      const firstDate = stats?.firstStudyDate;
+      if (!firstDate) {
+        series = [];
+      } else {
+        const startIdx = allDays.findIndex((d) => d.date >= firstDate);
+        series = startIdx >= 0 ? allDays.slice(startIdx) : allDays;
+      }
+    } else {
+      series = allDays.slice(-trendRange);
+    }
     let sumNew = 0;
     let sumReview = 0;
     let sumDurationSec = 0;
@@ -535,6 +547,15 @@ export function StatsModal({
       if (mins > maxDurationMin) maxDurationMin = mins;
     }
 
+    const firstCum = series.length > 0 ? series[0].cumulativeCount : 0;
+    const lastCum =
+      series.length > 0 ? series[series.length - 1].cumulativeCount : 0;
+    const startBaseCum =
+      series.length > 0
+        ? Math.max(0, firstCum - Math.max(0, series[0].newCount))
+        : 0;
+    const netGain = Math.max(0, lastCum - startBaseCum);
+
     return {
       series,
       sumNew,
@@ -543,8 +564,12 @@ export function StatsModal({
       maxDailyCount,
       maxCumulative,
       maxDurationMin,
+      firstCum,
+      lastCum,
+      startBaseCum,
+      netGain,
     };
-  }, [stats?.days, trendRange]);
+  }, [stats?.days, stats?.firstStudyDate, trendRange]);
 
   const activeTrendIdx =
     trend.series.length === 0
@@ -560,6 +585,13 @@ export function StatsModal({
   const plotW = Math.max(140, chartWidth - CHART_PAD_L - CHART_PAD_R);
   const plotH = CHART_HEIGHT - CHART_PAD_T - CHART_PAD_B;
   const seriesLen = trend.series.length;
+
+  const showFullDates =
+    trendRange === "all" ||
+    (trend.series.length >= 2 &&
+      trend.series[0].date.slice(0, 4) !==
+        trend.series[trend.series.length - 1].date.slice(0, 4));
+  const rangeLabel = trendRange === "all" ? "全部时间" : `近 ${trendRange} 天`;
 
   const chartHasData =
     seriesLen > 0 &&
@@ -579,7 +611,8 @@ export function StatsModal({
   const xAxisTickIndices = useMemo(() => {
     if (seriesLen === 0) return [] as number[];
     if (seriesLen === 1) return [0];
-    const maxLabels = Math.max(2, Math.floor(plotW / 58));
+    const minLabelW = showFullDates ? 86 : 58;
+    const maxLabels = Math.max(2, Math.floor(plotW / minLabelW));
     const step = Math.max(1, Math.ceil((seriesLen - 1) / (maxLabels - 1)));
     const indices: number[] = [];
     for (let i = 0; i < seriesLen; i += step) {
@@ -595,14 +628,14 @@ export function StatsModal({
         chartType === "cumulative"
           ? CHART_PAD_L + (prevIdx / (seriesLen - 1)) * plotW
           : CHART_PAD_L + ((prevIdx + 0.5) / seriesLen) * plotW;
-      if (lastX - prevX < 40) {
+      if (lastX - prevX < (showFullDates ? 68 : 40)) {
         indices[indices.length - 1] = seriesLen - 1;
       } else {
         indices.push(seriesLen - 1);
       }
     }
     return indices;
-  }, [chartType, plotW, seriesLen]);
+  }, [chartType, plotW, seriesLen, showFullDates]);
 
   const pointIndexFromPointer = (
     e: ReactPointerEvent<SVGSVGElement>,
@@ -644,8 +677,13 @@ export function StatsModal({
       ? Math.min(8, slotW * 0.28)
       : seriesLen <= 30
         ? Math.min(4, slotW * 0.24)
-        : Math.max(0.8, slotW * 0.18);
-  const barW = Math.max(1.5, slotW - barGap);
+        : seriesLen <= 90
+          ? Math.max(0.8, slotW * 0.18)
+          : Math.max(0.2, slotW * 0.16);
+  const barW =
+    seriesLen > 90
+      ? Math.max(0.5, slotW - barGap)
+      : Math.max(1.5, slotW - barGap);
   const barRadius = barW >= 6 ? 2.5 : barW >= 3 ? 1.5 : 0;
 
   const getPointX = (idx: number): number => {
@@ -1087,7 +1125,7 @@ export function StatsModal({
                                   : "text-[var(--muted)] hover:text-[var(--fg)]"
                               }`}
                             >
-                              {range}天
+                              {range === "all" ? "全部" : `${range}天`}
                             </button>
                           );
                         })}
@@ -1101,7 +1139,9 @@ export function StatsModal({
                           chartType === "daily" ? (
                             <>
                               <span className="font-medium">
-                                {formatMonthDay(activeTrendDay.date)}
+                                {showFullDates
+                                  ? activeTrendDay.date
+                                  : formatMonthDay(activeTrendDay.date)}
                               </span>
                               <span className="text-[var(--muted)]">
                                 {` · 已学 ${activeTrendDay.count} 词（新学 ${activeTrendDay.newCount} · 复习 ${activeTrendDay.reviewCount}）`}
@@ -1110,7 +1150,9 @@ export function StatsModal({
                           ) : chartType === "cumulative" ? (
                             <>
                               <span className="font-medium">
-                                {formatMonthDay(activeTrendDay.date)}
+                                {showFullDates
+                                  ? activeTrendDay.date
+                                  : formatMonthDay(activeTrendDay.date)}
                               </span>
                               <span className="text-[var(--muted)]">
                                 {` · 累计 ${activeTrendDay.cumulativeCount} 词`}
@@ -1119,7 +1161,9 @@ export function StatsModal({
                           ) : (
                             <>
                               <span className="font-medium">
-                                {formatMonthDay(activeTrendDay.date)}
+                                {showFullDates
+                                  ? activeTrendDay.date
+                                  : formatMonthDay(activeTrendDay.date)}
                               </span>
                               <span className="text-[var(--muted)]">
                                 {` · 专注 ${formatDurationCompact(activeTrendDay.durationSec)}`}
@@ -1128,7 +1172,7 @@ export function StatsModal({
                           )
                         ) : (
                           <span className="text-[var(--muted)]">
-                            近 {trendRange} 天趋势
+                            {rangeLabel}趋势
                           </span>
                         )}
                       </div>
@@ -1156,7 +1200,10 @@ export function StatsModal({
                             </span>
                           </>
                         ) : chartType === "cumulative" ? (
-                          <span>区间净增 +{trend.sumNew} 词</span>
+                          <span>
+                            {trend.startBaseCum} → {trend.lastCum} 词（净增 +
+                            {trend.netGain} 词）
+                          </span>
                         ) : (
                           <span>
                             区间共 {formatDurationCompact(trend.sumDurationSec)}
@@ -1170,7 +1217,7 @@ export function StatsModal({
                       ref={chartContainerRef}
                       tabIndex={chartHasData ? 0 : -1}
                       role="group"
-                      aria-label={`近 ${trendRange} 天${
+                      aria-label={`${rangeLabel}${
                         chartType === "daily"
                           ? "每日词数"
                           : chartType === "cumulative"
@@ -1184,10 +1231,10 @@ export function StatsModal({
                         <div className="h-[156px] flex items-center justify-center rounded-[8px] border border-dashed border-[var(--border)] bg-[var(--surface)] px-4 text-center">
                           <p className="text-[13px] text-[var(--muted)]">
                             {chartType === "daily"
-                              ? `近 ${trendRange} 天暂无学习词数记录，完成一次评分后这里会自动更新。`
+                              ? `${rangeLabel}暂无学习词数记录，完成一次评分后这里会自动更新。`
                               : chartType === "cumulative"
-                                ? `近 ${trendRange} 天暂无累计学习记录。`
-                                : `近 ${trendRange} 天暂无专注时长记录。`}
+                                ? `${rangeLabel}暂无累计学习记录。`
+                                : `${rangeLabel}暂无专注时长记录。`}
                           </p>
                         </div>
                       ) : (
@@ -1449,12 +1496,15 @@ export function StatsModal({
                                 : CHART_PAD_L + idx * slotW + slotW / 2;
                             const isFirst = pos === 0;
                             const isLast = pos === xAxisTickIndices.length - 1;
+                            const edgeAnchorThreshold = showFullDates ? 34 : 18;
                             const anchor =
                               xAxisTickIndices.length === 1
                                 ? "middle"
-                                : isFirst && x - CHART_PAD_L < 18
+                                : isFirst && x - CHART_PAD_L < edgeAnchorThreshold
                                   ? "start"
-                                  : isLast && CHART_PAD_L + plotW - x < 18
+                                  : isLast &&
+                                      CHART_PAD_L + plotW - x <
+                                        edgeAnchorThreshold
                                     ? "end"
                                     : "middle";
                             return (
@@ -1467,7 +1517,9 @@ export function StatsModal({
                                 fill="var(--muted)"
                                 className="tabular-nums"
                               >
-                                {formatAxisDate(day.date)}
+                                {showFullDates
+                                  ? day.date
+                                  : formatAxisDate(day.date)}
                               </text>
                             );
                           })}

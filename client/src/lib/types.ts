@@ -129,10 +129,43 @@ export interface WordDetail {
 
 export type ReviewRating = "again" | "hard" | "good" | "enqueue" | "master" | "unmaster";
 
+export interface WordUndoPrevMemory {
+  isMastered: number;
+  fsrsState: number;
+  step: number;
+  dueAt: number;
+  stability: number;
+  difficulty: number;
+  elapsedDays: number;
+  scheduledDays: number;
+  reps: number;
+  lapses: number;
+  lastReviewedAt: number;
+  version: number;
+  updatedAt: number;
+}
+
+export interface WordUndoPayload {
+  wordSlug: string;
+  requestId: string;
+  expectedVersion: number;
+  studyDate: string;
+  appliedDurationSec: number;
+  hadOtherTodayStudy: boolean;
+  prevMemory: WordUndoPrevMemory | null;
+}
+
+export interface UndoResponse {
+  wordSlug: string;
+  memory: WordMemoryDetail;
+  previews: ReviewPreviews;
+}
+
 export interface ReviewResponse {
   wordSlug: string;
   memory: WordMemoryDetail;
   previews: ReviewPreviews;
+  undo: WordUndoPayload | null;
 }
 
 export interface StatsDay {
@@ -158,6 +191,7 @@ export interface StatsResponse {
   totalDurationSec: number;
   totalStudyDays: number;
   streakDays: number;
+  firstStudyDate: string | null;
   days: StatsDay[];
 }
 

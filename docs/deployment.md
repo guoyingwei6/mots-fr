@@ -8,8 +8,8 @@
 
 ## 1. 环境要求
 
-- **本地开发**：Python 3.12+，Node.js 20+（构建前端产物用）；离线构建词库若遇到 zstd 压缩的 `.apkg` 媒体，还需安装 `zstd` CLI（如 `apt install zstd` / `brew install zstd`）。
-- **VPS 生产**：Linux（带 `systemd`）、Python 3.12+（仅用标准库，无第三方 pip 依赖）、Nginx（启用 `http_auth_request_module` 与 `http_realip_module`）。
+- **本地开发**：Python 3.12+，Node.js 20+（仅本地构建前端产物用）；离线构建词库若遇到 zstd 压缩的 `.apkg` 媒体，还需安装 `zstd` CLI（如 `apt install zstd` / `brew install zstd`）。
+- **VPS 生产**：Linux（带 `systemd`、`curl`、`flock`、`sha256sum`、`tar`）、Python 3.12+（仅用标准库，无第三方 pip 依赖）、Nginx（启用 `http_auth_request_module` 与 `http_realip_module`）。**VPS 无需安装 Node.js**（前端由 GitHub Actions 预构建）。
 
 ## 2. 环境变量
 
@@ -74,7 +74,7 @@ python3 scripts/build_mots_dataset.py --skip-images --skip-tts
 ### 产出目录与合规提示
 
 - 输出目录为 `.build/mots.db` 与 `.build/media/`（包含 `audio/word/`、`audio/ex/` 及可选的 `img/`）。
-- `.build/` 与 `.cache/` 均已加入 `.gitignore`，**切勿提交至 Git 或随代码包违规再分发**；源代码与第三方数据的许可边界见 [README.md](../README.md#开源协议与数据许可声明)。
+- `.build/` 与 `.cache/` 均已加入 `.gitignore`，**切勿提交至 Git 或随代码包违规再分发**；源代码（`PolyForm-Noncommercial-1.0.0`）与第三方数据的许可边界见 [README.md](../README.md#许可协议与数据声明)。
 
 ## 3. 本地全链路调试
 
@@ -114,12 +114,14 @@ sudo mkdir -p /opt/mots-fr/server /opt/mots-fr/dist /opt/mots-fr/deploy /var/lib
 
 - 代码：`server/` → `/opt/mots-fr/server/`
 - 前端构建产物：`client/dist/*` → `/opt/mots-fr/dist/`
-- 备份脚本：`deploy/mots-backup.sh` → `/opt/mots-fr/deploy/mots-backup.sh`（保持可执行权限）
+- 运维脚本：`deploy/mots-backup.sh` 与 `deploy/mots-autodeploy.sh` → `/opt/mots-fr/deploy/`（保持可执行权限）
 - 数据库与媒体：`.build/mots.db` 与 `.build/media/*` → `/var/lib/mots-fr/`（属主设为 `mots:mots`）
+
+> 若已启用下节的 GitHub Release 自动部署，后续代码与前端产物无需再手动上传；只需在首次初始化时放入数据库、媒体、`/etc/default/mots-fr` 与 `systemd` / Nginx 配置。
 
 ```bash
 sudo chown -R mots:mots /var/lib/mots-fr
-sudo chmod +x /opt/mots-fr/deploy/mots-backup.sh
+sudo chmod 0755 /opt/mots-fr/deploy/mots-backup.sh /opt/mots-fr/deploy/mots-autodeploy.sh
 ```
 
 ### 4.3 配置 `EnvironmentFile`
@@ -183,53 +185,83 @@ sudo /opt/mots-fr/deploy/mots-backup.sh
 15 4 * * * root /opt/mots-fr/deploy/mots-backup.sh >/var/log/mots-backup.log 2>&1
 ```
 
-## 5. VPS 已有部署零手工迁移升级
+## 5. GitHub 单一事实源与 VPS 免 Node 自动部署
 
-本次升级**无需手工执行任何 SQL 迁移脚本**（`server/vps_server.py` 启动时会自动建 `StudyDaily` 表与 `ReviewLog_slug_time_idx` 索引，保留原有全部学习进度）。请按以下步骤完成滚动升级：
+项目采用 **GitHub 单一事实源**，**VPS 无需安装 Node.js**（也无需保存 `npm` 或 `node_modules`），也无需手动执行 SQL 迁移脚本（`server/vps_server.py` 启动时自动幂等建表与建索引）。
 
-1. **升级前备份**（旧脚本亦兼容执行）：
+### 5.1 构建发布流水线（`.github/workflows/build-release.yml`）
 
-   ```bash
-   sudo /opt/mots-fr/deploy/mots-backup.sh
-   ```
+- **触发时机**：`push` 到 `main` 分支，或手动触发 `workflow_dispatch`（同分支并发会自动取消旧运行）。
+- **预检与构建**：在 `ubuntu-latest`（Python 3.12 + Node 22）执行 `python3 -m py_compile`（`server/` 与 `scripts/build_mots_dataset.py`）、`bash -n`（`deploy/mots-backup.sh` 与 `deploy/mots-autodeploy.sh`）、`npm --prefix client ci`、`npx --no-install tsc --noEmit` 与 `npm run build`。
+- **滚动 Release 发布**：将 `server/`、`dist/`（来自 `client/dist/`）、`deploy/`（`chmod 0755 deploy/*.sh`）、`migrations/` 与 `BUILD_SHA` 打包为 `mots-fr-bundle.tar.gz`，生成含 `commit`、`shortCommit`、`builtAt`、`bundleFile`、`bundleSha256` 的 `mots-fr-manifest.json`，强制更新 `latest-build` 标签并覆盖滚动 Release `latest-build`。
+- **原子发布顺序**：先上传 **`mots-fr-bundle.tar.gz`**，再上传 **`mots-fr-manifest.json`**，避免 VPS 读到指向尚未就绪归档包的清单。
 
-2. **本地构建最新前端**：
+### 5.2 VPS 拉取脚本（`deploy/mots-autodeploy.sh`）
 
-   ```bash
-   cd client && npm install && npm run build && cd ..
-   ```
+`deploy/mots-autodeploy.sh` 由 `deploy/mots-fr-autodeploy.timer` 每 2 分钟（`OnBootSec=45s`、`OnUnitActiveSec=2min`、`RandomizedDelaySec=15s`、`Persistent=true`）触发，安全保障如下：
 
-3. **同步后端代码、前端产物与升级后的备份脚本**（勿覆盖 `/var/lib/mots-fr/mots.db` 与 `/etc/default/mots-fr`）：
-   - 将仓库 `server/` 同步至 `/opt/mots-fr/server/`
-   - 将 `client/dist/*` 同步至 `/opt/mots-fr/dist/`
-   - 将 `deploy/mots-backup.sh` 覆盖至 `/opt/mots-fr/deploy/mots-backup.sh` 并确保有执行权限（`chmod +x`）
+- **Release CDN 拉取与去缓存**：通过 GitHub Release 下载 URL 拉取清单与归档（`http/https` 自动附带 `?t=<timestamp>` 防 CDN 缓存）；首次 Action 尚未发布返回 `404` 时安静退出（状态码 `0`）。
+- **互斥锁与幂等跳过**：通过 `flock -n` 防止并发重叠执行；校验 `commit`（40 位 hex）并与 `/opt/mots-fr/.deployed_sha` 比对，一致且未传 `--force` 时直接跳过。
+- **完整性与语法校验**：严格校验 `sha256sum` 与清单 `bundleSha256` 一致（不匹配立即中止且不改动现网目录）；解压至临时目录，校验 `server/vps_server.py` 与 `dist/index.html` 存在并对 `server/*.py` 执行 `python3 -m py_compile`。
+- **原子切换与自动回滚**：使用 `.next` / `.prev` 目录原子替换 `server/` 与 `dist/`，更新 `deploy/` 与 `migrations/`；重启 `mots-fr` 并执行 `systemctl is-active --quiet` 检查，若失败自动从 `.prev` 回滚 `server/` 与 `dist/` 并重新拉起服务后返回非零退出码。全部成功后才原子写入 `.deployed_sha`。
+- **数据隔离**：**绝不触碰 `/var/lib/mots-fr`（数据库与媒体）和 `/etc/default/mots-fr`（环境配置与暗号）**。
 
-4. **重启服务触发自动建表**：
+可选环境变量（可在 `/etc/default/mots-fr` 覆写）：`MOTS_REPO`（默认 `guoyingwei6/mots-fr`）、`MOTS_RELEASE_TAG`（默认 `latest-build`）、`MOTS_INSTALL_DIR`（默认 `/opt/mots-fr`）、`MOTS_SERVICE`（默认 `mots-fr`）、`MOTS_LOCK_FILE`（默认 `/run/lock/mots-autodeploy.lock`）、`MOTS_MANIFEST_URL`、`MOTS_BUNDLE_URL`、`MOTS_SKIP_SYSTEMCTL`。
 
-   ```bash
-   sudo systemctl restart mots-fr
-   sudo systemctl status mots-fr
-   ```
+### 5.3 一次性启用 `systemd` 定时器
 
-   服务启动后会自动幂等创建 `StudyDaily` 表及 `ReviewLog_slug_time_idx`（以及 `BookWord_word_idx`）索引。
+首次在 VPS 上启用自动部署时执行一次（先备份以防万一）：
 
-5. **升级后验证**：
-   - 浏览器硬刷新站点，确认桌面顶栏显示「今日 N」胶囊，点击可打开「学习统计 / 偏好设置」双页签面板并正常渲染 26 周热力图与趋势图。
-   - 确认闪卡与例句播音正常、音频缺失/失败时能回退法语 TTS、评分预览符合新词 `10 分钟 / 2 天 / 4 天` 规则。
-   - 执行一次新版备份脚本，确认输出文件内 `"format"` 为 `"mots-progress-v2"` 且包含 `"StudyDaily"` 字段：
+```bash
+sudo /opt/mots-fr/deploy/mots-backup.sh
+sudo mkdir -p /opt/mots-fr/deploy
+sudo cp deploy/mots-autodeploy.sh /opt/mots-fr/deploy/mots-autodeploy.sh
+sudo chmod 0755 /opt/mots-fr/deploy/mots-autodeploy.sh
+sudo cp deploy/mots-fr-autodeploy.service /etc/systemd/system/mots-fr-autodeploy.service
+sudo cp deploy/mots-fr-autodeploy.timer /etc/systemd/system/mots-fr-autodeploy.timer
+sudo systemctl daemon-reload
+sudo systemctl enable --now mots-fr-autodeploy.timer
+sudo systemctl list-timers mots-fr-autodeploy.timer
+```
 
-   ```bash
-   sudo /opt/mots-fr/deploy/mots-backup.sh
-   sudo zcat "/var/backups/mots-fr/mots-progress-$(date +%Y%m%d).json.gz" | head -c 200
-   ```
+若 VPS 上尚无本地仓库副本，可直接从 `latest-build` Release（或 GitHub raw）下载 `mots-autodeploy.sh`、`mots-fr-autodeploy.service` 与 `mots-fr-autodeploy.timer` 到上述路径后执行 `daemon-reload` 与 `enable --now`。
 
-6. **Nginx 与 systemd 变更检查**：若现网已按本仓库 `deploy/nginx-mots.conf` 和 `deploy/mots-fr.service` 部署，本次升级无需修改或重载 Nginx / systemd 单元。
+### 5.4 手动一键触发部署与升级验证
 
-> 如需回退，只需将 `/opt/mots-fr/server/` 与 `/opt/mots-fr/dist/` 切回上一版本并 `sudo systemctl restart mots-fr`；新增的 `StudyDaily` 表与索引对旧版代码无破坏性影响。
+平时无需等待 2 分钟轮询，推送 `main` 且 Action 绿灯后可一键触发：
+
+```bash
+sudo /opt/mots-fr/deploy/mots-autodeploy.sh
+# 若需强制重装同一 commit：
+sudo /opt/mots-fr/deploy/mots-autodeploy.sh --force
+```
+
+查看自动部署日志与服务状态：
+
+```bash
+sudo journalctl -u mots-fr-autodeploy.service -n 50 --no-pager
+sudo systemctl status mots-fr
+```
+
+升级后建议核对：
+
+- 浏览器硬刷新站点，确认桌面顶栏显示「今日 N」胶囊，统计面板趋势图默认选中首位**累计曲线**，支持 `14 天 / 30 天 / 90 天 / 全部`（`全部` 自后端 `firstStudyDate` 起算无上限，跨年或 `全部` 显示 `YYYY-MM-DD`，读数为 `起始 → 当前 词（净增 +N 词）`）。
+- 确认评分/掌握后不再弹出常规成功 toast，闪卡、详情与窄屏词表撤销按钮及 `Z / Ctrl+Z（⌘Z）` 快捷键可正常撤销并同步回滚统计与专注时长。
+- 确认闪卡与例句播音正常、音频缺失/失败时能回退法语 TTS、评分预览符合新词 `10 分钟 / 2 天 / 4 天` 规则。
+- 执行一次备份脚本确认输出 `"format": "mots-progress-v2"` 且包含 `"StudyDaily"` 字段：
+
+```bash
+sudo /opt/mots-fr/deploy/mots-backup.sh
+sudo zcat "/var/backups/mots-fr/mots-progress-$(date +%Y%m%d).json.gz" | head -c 200
+```
+
+若现网已按本仓库 `deploy/nginx-mots.conf` 和 `deploy/mots-fr.service` 部署，滚动更新无需修改或重载 Nginx / `mots-fr.service`。
+
+> 自动部署在重启失败时会自动从 `.prev` 回滚（部署成功后旧 `.prev` 会被清理）；如需人工回退至更早版本，可在 GitHub 回滚 `main` 并等待自动部署或重新上传上一版 `server/` 与 `dist/` 后执行 `sudo systemctl restart mots-fr`。新增的 `StudyDaily` 表与索引对旧版代码无破坏性影响。
 
 ## 6. 备用模板归档说明（`workers/` 未同步）
 
-仓库内以下文件作为早期 Cloudflare Workers + D1 + R2 备用迁移模板保留，**未同步本次升级**（不含 `0002_study_daily.sql`、简化 FSRS 与东八区 `04:00` 换日、窗口函数去重统计、`todayDone` 及专注时长上报）：
+仓库内以下文件作为早期 Cloudflare Workers + D1 + R2 备用迁移模板保留，**未同步本次升级**（不含 `0002_study_daily.sql`、简化 FSRS 与东八区 `04:00` 换日、单步撤销接口、窗口函数去重统计与 `firstStudyDate`、`todayDone` 及专注时长上报）：
 
 - `workers/worker.ts`
 - `workers/fsrs.ts`

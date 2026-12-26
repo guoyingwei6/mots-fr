@@ -1,0 +1,131 @@
+name: Build and Publish Rolling Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-release-main
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Run pre-checks
+        run: |
+          python3 -m py_compile server/fold_french.py server/fsrs.py server/vps_server.py scripts/build_mots_dataset.py
+          bash -n deploy/mots-backup.sh deploy/mots-autodeploy.sh
+
+      - name: Build frontend
+        run: |
+          npm --prefix client ci
+          (cd client && npx --no-install tsc --noEmit && npm run build)
+
+      - name: Stage release bundle and manifest
+        run: |
+          OUT_DIR="${RUNNER_TEMP}/mots-release"
+          STAGE_DIR="${OUT_DIR}/stage"
+          BUNDLE_PATH="${OUT_DIR}/mots-fr-bundle.tar.gz"
+          MANIFEST_PATH="${OUT_DIR}/mots-fr-manifest.json"
+
+          rm -rf "${OUT_DIR}"
+          mkdir -p "${STAGE_DIR}"
+
+          cp -a server "${STAGE_DIR}/server"
+          find "${STAGE_DIR}/server" -type d -name '__pycache__' -exec rm -rf {} +
+          find "${STAGE_DIR}/server" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
+
+          cp -a client/dist "${STAGE_DIR}/dist"
+          cp -a deploy "${STAGE_DIR}/deploy"
+          chmod 0755 "${STAGE_DIR}/deploy/"*.sh
+          cp -a migrations "${STAGE_DIR}/migrations"
+          printf '%s\n' "${GITHUB_SHA}" > "${STAGE_DIR}/BUILD_SHA"
+
+          tar -C "${STAGE_DIR}" -czf "${BUNDLE_PATH}" server dist deploy migrations BUILD_SHA
+
+          python3 - "${GITHUB_SHA}" "${BUNDLE_PATH}" "${MANIFEST_PATH}" <<'PY'
+          import hashlib
+          import json
+          import sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          commit, bundle_path, manifest_path = (
+              sys.argv[1],
+              Path(sys.argv[2]),
+              Path(sys.argv[3]),
+          )
+          digest = hashlib.sha256()
+          with bundle_path.open("rb") as fh:
+              for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                  digest.update(chunk)
+
+          manifest = {
+              "commit": commit,
+              "shortCommit": commit[:7],
+              "builtAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "bundleFile": bundle_path.name,
+              "bundleSha256": digest.hexdigest(),
+          }
+          manifest_path.write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+          ls -lh "${BUNDLE_PATH}" "${MANIFEST_PATH}"
+          cat "${MANIFEST_PATH}"
+
+      - name: Update latest-build tag and rolling release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          OUT_DIR="${RUNNER_TEMP}/mots-release"
+          BUNDLE_PATH="${OUT_DIR}/mots-fr-bundle.tar.gz"
+          MANIFEST_PATH="${OUT_DIR}/mots-fr-manifest.json"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          NOTES="Auto-built bundle from main (${SHORT_SHA})."
+
+          git tag -f latest-build "${GITHUB_SHA}"
+          git push origin refs/tags/latest-build --force
+
+          gh release view latest-build >/dev/null 2>&1 || gh release create latest-build \
+            --target "${GITHUB_SHA}" \
+            --title "Rolling Latest Build" \
+            --notes "${NOTES}" \
+            --latest=false
+
+          gh release edit latest-build \
+            --target "${GITHUB_SHA}" \
+            --title "Rolling Latest Build" \
+            --notes "${NOTES}" \
+            --latest=false
+
+          # Upload tarball first so polling VPS hosts never observe a manifest ahead of its bundle.
+          gh release upload latest-build "${BUNDLE_PATH}" --clobber
+          gh release upload latest-build "${MANIFEST_PATH}" --clobber

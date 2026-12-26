@@ -15,6 +15,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Iterator
@@ -61,6 +62,7 @@ SESSION_CACHE_MAX = 1024
 WORD_LRU_MAX = 512
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_DATE_KEY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 MIME_OVERRIDES = {
     ".mp3": "audio/mpeg",
@@ -296,6 +298,66 @@ def memory_payload(mem: MemoryState) -> dict[str, Any]:
         "reps": mem.reps,
         "lapses": mem.lapses,
     }
+
+
+def date_key_to_day_index(date_key: str) -> int | None:
+    if not isinstance(date_key, str) or not _DATE_KEY_RE.match(date_key):
+        return None
+    try:
+        dt = datetime.strptime(date_key, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return int(dt.timestamp()) // 86400
+
+
+def _is_valid_nonneg_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_valid_nonneg_float(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    fval = float(value)
+    return not math.isnan(fval) and not math.isinf(fval) and fval >= 0.0
+
+
+def _parse_undo_prev_memory(raw: Any) -> tuple[dict[str, Any] | None, str | None]:
+    if raw is None:
+        return None, None
+    if not isinstance(raw, dict):
+        return None, "prevMemory 参数无效"
+    is_mastered = raw.get("isMastered")
+    fsrs_state = raw.get("fsrsState")
+    if is_mastered not in (0, 1) or isinstance(is_mastered, bool):
+        return None, "prevMemory.isMastered 参数无效"
+    if (
+        isinstance(fsrs_state, bool)
+        or not isinstance(fsrs_state, int)
+        or fsrs_state not in (0, 1, 2, 3)
+    ):
+        return None, "prevMemory.fsrsState 参数无效"
+    int_fields = ("step", "dueAt", "elapsedDays", "scheduledDays", "reps", "lapses", "lastReviewedAt", "version", "updatedAt")
+    for field in int_fields:
+        if not _is_valid_nonneg_int(raw.get(field)):
+            return None, f"prevMemory.{field} 参数无效"
+    for field in ("stability", "difficulty"):
+        if not _is_valid_nonneg_float(raw.get(field)):
+            return None, f"prevMemory.{field} 参数无效"
+    return {
+        "isMastered": int(is_mastered),
+        "fsrsState": int(fsrs_state),
+        "step": int(raw["step"]),
+        "dueAt": int(raw["dueAt"]),
+        "stability": float(raw["stability"]),
+        "difficulty": float(raw["difficulty"]),
+        "elapsedDays": int(raw["elapsedDays"]),
+        "scheduledDays": int(raw["scheduledDays"]),
+        "reps": int(raw["reps"]),
+        "lapses": int(raw["lapses"]),
+        "lastReviewedAt": int(raw["lastReviewedAt"]),
+        "version": int(raw["version"]),
+        "updatedAt": int(raw["updatedAt"]),
+    }, None
 
 
 def guess_content_type(path: Path) -> str:
@@ -605,6 +667,14 @@ class MotsRequestHandler(BaseHTTPRequestHandler):
                     self._send_json(400, {"error": "无效的词条标识"})
                     return
                 self._handle_review(slug)
+                return
+            if path.startswith("/api/words/") and path.endswith("/undo"):
+                raw_slug = path[len("/api/words/") : -len("/undo")]
+                slug = unquote(raw_slug)
+                if not slug or "/" in slug:
+                    self._send_json(400, {"error": "无效的词条标识"})
+                    return
+                self._handle_undo(slug)
                 return
             self._send_json(404, {"error": "接口不存在"})
         except PoolTimeoutError:
@@ -1367,6 +1437,7 @@ class MotsRequestHandler(BaseHTTPRequestHandler):
         result_status = 200
         error_msg = ""
         result_mem: MemoryState | None = None
+        undo_payload: dict[str, Any] | None = None
 
         with self.server.db_pool.connection() as conn:
             in_tx = False
@@ -1406,7 +1477,41 @@ class MotsRequestHandler(BaseHTTPRequestHandler):
                             'SELECT * FROM "WordMemory" WHERE "wordSlug" = ?',
                             (slug,),
                         ).fetchone()
+                        prev_memory_payload: dict[str, Any] | None = (
+                            None
+                            if mem_row is None
+                            else {
+                                "isMastered": int(mem_row["isMastered"]),
+                                "fsrsState": int(mem_row["fsrsState"]),
+                                "step": int(mem_row["step"]),
+                                "dueAt": int(mem_row["dueAt"]),
+                                "stability": float(mem_row["stability"]),
+                                "difficulty": float(mem_row["difficulty"]),
+                                "elapsedDays": int(mem_row["elapsedDays"]),
+                                "scheduledDays": int(mem_row["scheduledDays"]),
+                                "reps": int(mem_row["reps"]),
+                                "lapses": int(mem_row["lapses"]),
+                                "lastReviewedAt": int(mem_row["lastReviewedAt"]),
+                                "version": int(mem_row["version"]),
+                                "updatedAt": int(mem_row["updatedAt"]),
+                            }
+                        )
                         prev = memory_row_to_state(mem_row)
+                        study_date = study_date_key(now)
+                        today_start_sec = study_day_index(now) * 86400 - STUDY_DAY_OFFSET_SEC
+                        applied_dur_sec = dur_sec if (dur_sec > 0 and rating != "unmaster") else 0
+                        other_today_row = conn.execute(
+                            """
+                            SELECT 1 FROM "ReviewLog"
+                            WHERE "wordSlug" = ?
+                              AND "reviewedAt" >= ?
+                              AND "rating" NOT IN ('unmaster', 'enqueue')
+                              AND "requestId" != ?
+                            LIMIT 1
+                            """,
+                            (slug, today_start_sec, request_id),
+                        ).fetchone()
+                        had_other_today_study = other_today_row is not None
 
                         if rating == "enqueue":
                             nxt = enqueue_memory(prev, now)
@@ -1506,8 +1611,7 @@ class MotsRequestHandler(BaseHTTPRequestHandler):
                                 now,
                             ),
                         )
-                        if dur_sec > 0 and rating != "unmaster":
-                            study_date = study_date_key(now)
+                        if applied_dur_sec > 0:
                             conn.execute(
                                 """
                                 INSERT INTO "StudyDaily" ("studyDate", "durationSec", "updatedAt")
@@ -1516,11 +1620,20 @@ class MotsRequestHandler(BaseHTTPRequestHandler):
                                   "durationSec" = "StudyDaily"."durationSec" + excluded."durationSec",
                                   "updatedAt" = excluded."updatedAt"
                                 """,
-                                (study_date, dur_sec, now),
+                                (study_date, applied_dur_sec, now),
                             )
                         conn.execute("COMMIT;")
                         in_tx = False
                         result_mem = nxt
+                        undo_payload = {
+                            "wordSlug": slug,
+                            "requestId": request_id,
+                            "expectedVersion": nxt.version,
+                            "studyDate": study_date,
+                            "appliedDurationSec": applied_dur_sec,
+                            "hadOtherTodayStudy": had_other_today_study,
+                            "prevMemory": prev_memory_payload,
+                        }
             except Exception:
                 if in_tx:
                     conn.execute("ROLLBACK;")
@@ -1536,6 +1649,185 @@ class MotsRequestHandler(BaseHTTPRequestHandler):
                 "wordSlug": slug,
                 "memory": memory_payload(result_mem),
                 "previews": build_previews(result_mem, now),
+                "undo": undo_payload,
+            },
+        )
+
+    def _handle_undo(self, slug: str) -> None:
+        if not self._require_auth():
+            return
+        data, err = self._read_json_body()
+        if err is not None or data is None:
+            self._send_json(400, {"error": err or "请求格式不正确"})
+            return
+        body_slug = data.get("wordSlug")
+        if body_slug != slug:
+            self._send_json(400, {"error": "wordSlug 与请求路径不一致"})
+            return
+        request_id = data.get("requestId")
+        if not isinstance(request_id, str) or not (1 <= len(request_id.strip()) <= 128):
+            self._send_json(400, {"error": "requestId 参数无效"})
+            return
+        request_id = request_id.strip()
+        expected_version = data.get("expectedVersion")
+        if (
+            isinstance(expected_version, bool)
+            or not isinstance(expected_version, int)
+            or expected_version < 1
+        ):
+            self._send_json(400, {"error": "expectedVersion 参数无效"})
+            return
+        study_date = data.get("studyDate")
+        if not isinstance(study_date, str) or date_key_to_day_index(study_date) is None:
+            self._send_json(400, {"error": "studyDate 参数无效"})
+            return
+        raw_applied_dur = data.get("appliedDurationSec")
+        if isinstance(raw_applied_dur, bool) or not isinstance(raw_applied_dur, (int, float)):
+            self._send_json(400, {"error": "appliedDurationSec 参数无效"})
+            return
+        if math.isnan(raw_applied_dur) or math.isinf(raw_applied_dur):
+            self._send_json(400, {"error": "appliedDurationSec 参数无效"})
+            return
+        applied_dur_sec = max(0, min(300, int(raw_applied_dur)))
+
+        prev_memory, prev_err = _parse_undo_prev_memory(data.get("prevMemory"))
+        if prev_err is not None:
+            self._send_json(400, {"error": prev_err})
+            return
+        if prev_memory is not None and prev_memory["version"] >= expected_version:
+            self._send_json(400, {"error": "prevMemory.version 参数无效"})
+            return
+
+        now = int(time.time())
+        result_status = 200
+        error_msg = ""
+        restored_mem: MemoryState | None = None
+
+        with self.server.db_pool.connection() as conn:
+            in_tx = False
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                in_tx = True
+                log_row = conn.execute(
+                    'SELECT "requestId" FROM "ReviewLog" WHERE "requestId" = ? AND "wordSlug" = ?',
+                    (request_id, slug),
+                ).fetchone()
+                mem_row = conn.execute(
+                    'SELECT "version" FROM "WordMemory" WHERE "wordSlug" = ?',
+                    (slug,),
+                ).fetchone()
+                if (
+                    log_row is None
+                    or mem_row is None
+                    or int(mem_row["version"]) != expected_version
+                ):
+                    conn.execute("ROLLBACK;")
+                    in_tx = False
+                    result_status = 409
+                    error_msg = "学习记录已在其他页面更新，无法撤销"
+                else:
+                    if prev_memory is None:
+                        cur = conn.execute(
+                            'DELETE FROM "WordMemory" WHERE "wordSlug" = ? AND "version" = ?',
+                            (slug, expected_version),
+                        )
+                        if cur.rowcount != 1:
+                            conn.execute("ROLLBACK;")
+                            in_tx = False
+                            result_status = 409
+                            error_msg = "学习记录已在其他页面更新，无法撤销"
+                        else:
+                            restored_mem = MemoryState()
+                    else:
+                        cur = conn.execute(
+                            """
+                            UPDATE "WordMemory" SET
+                              "isMastered" = ?,
+                              "fsrsState" = ?,
+                              "step" = ?,
+                              "dueAt" = ?,
+                              "stability" = ?,
+                              "difficulty" = ?,
+                              "elapsedDays" = ?,
+                              "scheduledDays" = ?,
+                              "reps" = ?,
+                              "lapses" = ?,
+                              "lastReviewedAt" = ?,
+                              "version" = ?,
+                              "updatedAt" = ?
+                            WHERE "wordSlug" = ? AND "version" = ?
+                            """,
+                            (
+                                prev_memory["isMastered"],
+                                prev_memory["fsrsState"],
+                                prev_memory["step"],
+                                prev_memory["dueAt"],
+                                prev_memory["stability"],
+                                prev_memory["difficulty"],
+                                prev_memory["elapsedDays"],
+                                prev_memory["scheduledDays"],
+                                prev_memory["reps"],
+                                prev_memory["lapses"],
+                                prev_memory["lastReviewedAt"],
+                                prev_memory["version"],
+                                prev_memory["updatedAt"],
+                                slug,
+                                expected_version,
+                            ),
+                        )
+                        if cur.rowcount != 1:
+                            conn.execute("ROLLBACK;")
+                            in_tx = False
+                            result_status = 409
+                            error_msg = "学习记录已在其他页面更新，无法撤销"
+                        else:
+                            restored_mem = MemoryState(
+                                is_mastered=prev_memory["isMastered"],
+                                fsrs_state=prev_memory["fsrsState"],
+                                step=prev_memory["step"],
+                                due_at=prev_memory["dueAt"],
+                                stability=prev_memory["stability"],
+                                difficulty=prev_memory["difficulty"],
+                                elapsed_days=prev_memory["elapsedDays"],
+                                scheduled_days=prev_memory["scheduledDays"],
+                                reps=prev_memory["reps"],
+                                lapses=prev_memory["lapses"],
+                                last_reviewed_at=prev_memory["lastReviewedAt"],
+                                version=prev_memory["version"],
+                            )
+
+                    if in_tx:
+                        conn.execute(
+                            'DELETE FROM "ReviewLog" WHERE "requestId" = ? AND "wordSlug" = ?',
+                            (request_id, slug),
+                        )
+                        if applied_dur_sec > 0:
+                            conn.execute(
+                                """
+                                UPDATE "StudyDaily"
+                                SET "durationSec" = MAX(0, "durationSec" - ?),
+                                    "updatedAt" = ?
+                                WHERE "studyDate" = ?
+                                """,
+                                (applied_dur_sec, now, study_date),
+                            )
+                        conn.execute("COMMIT;")
+                        in_tx = False
+            except Exception:
+                if in_tx:
+                    conn.execute("ROLLBACK;")
+                raise
+
+        if result_status != 200 or restored_mem is None:
+            self._send_json(result_status, {"error": error_msg})
+            return
+
+        self._send_json(
+            200,
+            {
+                "wordSlug": slug,
+                "memory": memory_payload(restored_mem),
+                "previews": build_previews(restored_mem, now),
             },
         )
 
@@ -1545,8 +1837,7 @@ class MotsRequestHandler(BaseHTTPRequestHandler):
         now = int(time.time())
         today_idx = study_day_index(now)
         today_str = study_day_index_to_date_key(today_idx)
-        window_start_idx = today_idx - 185
-        window_start_str = study_day_index_to_date_key(window_start_idx)
+        default_window_start_idx = today_idx - 185
 
         with self.server.db_pool.connection() as conn:
             in_tx = False
@@ -1609,7 +1900,7 @@ class MotsRequestHandler(BaseHTTPRequestHandler):
         total_study_days = 0
         total_studied = 0
         total_review_actions = 0
-        running_cumulative = 0
+        first_study_date: str | None = None
         for r in day_rows:
             day_str = r["day"]
             if not day_str:
@@ -1620,10 +1911,14 @@ class MotsRequestHandler(BaseHTTPRequestHandler):
             log_map[day_str] = (cnt, new_cnt, actions)
             if cnt > 0:
                 total_study_days += 1
+                if (
+                    day_str <= today_str
+                    and date_key_to_day_index(day_str) is not None
+                    and (first_study_date is None or day_str < first_study_date)
+                ):
+                    first_study_date = day_str
             total_studied += new_cnt
             total_review_actions += actions
-            if day_str < window_start_str:
-                running_cumulative += new_cnt
 
         dur_map: dict[str, int] = {}
         total_duration_sec = 0
@@ -1634,6 +1929,26 @@ class MotsRequestHandler(BaseHTTPRequestHandler):
             dur = int(r["durationSec"] or 0)
             dur_map[d_str] = dur
             total_duration_sec += dur
+            if (
+                dur > 0
+                and d_str <= today_str
+                and date_key_to_day_index(d_str) is not None
+                and (first_study_date is None or d_str < first_study_date)
+            ):
+                first_study_date = d_str
+
+        series_start_idx = default_window_start_idx
+        if first_study_date is not None:
+            first_idx = date_key_to_day_index(first_study_date)
+            if first_idx is not None:
+                clamped_first_idx = min(today_idx, first_idx)
+                series_start_idx = min(default_window_start_idx, clamped_first_idx)
+        series_start_str = study_day_index_to_date_key(series_start_idx)
+        running_cumulative = sum(
+            new_cnt
+            for d_str, (_, new_cnt, _) in log_map.items()
+            if d_str < series_start_str
+        )
 
         today_done, today_new, _ = log_map.get(today_str, (0, 0, 0))
         today_review = max(0, today_done - today_new)
@@ -1646,7 +1961,7 @@ class MotsRequestHandler(BaseHTTPRequestHandler):
             cursor_idx -= 1
 
         days = []
-        for idx in range(window_start_idx, today_idx + 1):
+        for idx in range(series_start_idx, today_idx + 1):
             d_str = study_day_index_to_date_key(idx)
             cnt, new_cnt, _ = log_map.get(d_str, (0, 0, 0))
             review_cnt = max(0, cnt - new_cnt)
@@ -1678,6 +1993,7 @@ class MotsRequestHandler(BaseHTTPRequestHandler):
                 "totalDurationSec": total_duration_sec,
                 "totalStudyDays": total_study_days,
                 "streakDays": streak,
+                "firstStudyDate": first_study_date,
                 "days": days,
             },
             head_only=head_only,

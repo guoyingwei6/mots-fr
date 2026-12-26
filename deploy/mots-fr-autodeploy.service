@@ -1,0 +1,11 @@
+[Unit]
+Description=Mots French Vocabulary Auto-Deploy from GitHub Release
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=-/etc/default/mots-fr
+ExecStart=/opt/mots-fr/deploy/mots-autodeploy.sh
+TimeoutStartSec=120
