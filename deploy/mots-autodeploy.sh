@@ -95,8 +95,13 @@ manifest_fetch_url="$(append_cache_buster "$MOTS_MANIFEST_URL")"
 curl_rc=0
 case "$manifest_fetch_url" in
   http://*|https://*)
-    http_code="$(curl -sSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 25 \
+    http_code="$(curl -4 -sSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 25 \
       -o "$MANIFEST_PATH" -w '%{http_code}' "$manifest_fetch_url")" || curl_rc=$?
+    if [[ "$curl_rc" -ne 0 ]]; then
+      curl_rc=0
+      http_code="$(curl -sSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 25 \
+        -o "$MANIFEST_PATH" -w '%{http_code}' "$manifest_fetch_url")" || curl_rc=$?
+    fi
     if [[ "$curl_rc" -ne 0 ]]; then
       echo "error: failed to fetch manifest from ${MOTS_MANIFEST_URL} (curl exit ${curl_rc})" >&2
       exit "$curl_rc"
@@ -174,8 +179,11 @@ bundle_fetch_url="$(append_cache_buster "$MOTS_BUNDLE_URL")"
 
 case "$bundle_fetch_url" in
   http://*|https://*)
-    curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 80 \
-      -o "$BUNDLE_PATH" "$bundle_fetch_url"
+    if ! curl -4 -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 80 \
+      -o "$BUNDLE_PATH" "$bundle_fetch_url"; then
+      curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 80 \
+        -o "$BUNDLE_PATH" "$bundle_fetch_url"
+    fi
     ;;
   *)
     curl -fsSL -o "$BUNDLE_PATH" "$bundle_fetch_url"

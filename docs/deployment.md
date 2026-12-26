@@ -200,7 +200,7 @@ sudo /opt/mots-fr/deploy/mots-backup.sh
 
 `deploy/mots-autodeploy.sh` 由 `deploy/mots-fr-autodeploy.timer` 每 2 分钟（`OnBootSec=45s`、`OnUnitActiveSec=2min`、`RandomizedDelaySec=15s`、`Persistent=true`）触发，安全保障如下：
 
-- **Release CDN 拉取与去缓存**：通过 GitHub Release 下载 URL 拉取清单与归档（`http/https` 自动附带 `?t=<timestamp>` 防 CDN 缓存）；首次 Action 尚未发布返回 `404` 时安静退出（状态码 `0`）。
+- **Release CDN 拉取与去缓存**：通过 GitHub Release 下载 URL 拉取清单与归档（`http/https` 优先使用 `curl -4` IPv4 连接，失败时自动回退默认双栈，并启用 `--retry 2 --retry-delay 2` 与 `?t=<timestamp>` 防 CDN 缓存，避免无 IPv6 出站路由的宿主因 `AAAA` 记录卡顿或失败）；首次 Action 尚未发布返回 `404` 时安静退出（状态码 `0`）。
 - **互斥锁与幂等跳过**：通过 `flock -n` 防止并发重叠执行；校验 `commit`（40 位 hex）并与 `/opt/mots-fr/.deployed_sha` 比对，一致且未传 `--force` 时直接跳过。
 - **完整性与语法校验**：严格校验 `sha256sum` 与清单 `bundleSha256` 一致（不匹配立即中止且不改动现网目录）；解压至临时目录，校验 `server/vps_server.py` 与 `dist/index.html` 存在并对 `server/*.py` 执行 `python3 -m py_compile`。
 - **原子切换与自动回滚**：使用 `.next` / `.prev` 目录原子替换 `server/` 与 `dist/`，更新 `deploy/` 与 `migrations/`；重启 `mots-fr` 并执行 `systemctl is-active --quiet` 检查，若失败自动从 `.prev` 回滚 `server/` 与 `dist/` 并重新拉起服务后返回非零退出码。全部成功后才原子写入 `.deployed_sha`。
@@ -224,7 +224,19 @@ sudo systemctl enable --now mots-fr-autodeploy.timer
 sudo systemctl list-timers mots-fr-autodeploy.timer
 ```
 
-若 VPS 上尚无本地仓库副本，可直接从 `latest-build` Release（或 GitHub raw）下载 `mots-autodeploy.sh`、`mots-fr-autodeploy.service` 与 `mots-fr-autodeploy.timer` 到上述路径后执行 `daemon-reload` 与 `enable --now`。
+若 VPS 上尚无本地仓库副本，可直接从 GitHub 拉取并启用（使用 `curl -4` 与自动重试，避开 IPv6 无路由与 Fastly 瞬时 `503`）：
+
+```bash
+sudo mkdir -p /opt/mots-fr/deploy && \
+sudo curl -4 -fsSL --retry 3 --retry-delay 2 https://raw.githubusercontent.com/guoyingwei6/mots-fr/main/deploy/mots-autodeploy.sh -o /opt/mots-fr/deploy/mots-autodeploy.sh && \
+sudo chmod 0755 /opt/mots-fr/deploy/mots-autodeploy.sh && \
+sudo curl -4 -fsSL --retry 3 --retry-delay 2 https://raw.githubusercontent.com/guoyingwei6/mots-fr/main/deploy/mots-fr-autodeploy.service -o /etc/systemd/system/mots-fr-autodeploy.service && \
+sudo curl -4 -fsSL --retry 3 --retry-delay 2 https://raw.githubusercontent.com/guoyingwei6/mots-fr/main/deploy/mots-fr-autodeploy.timer -o /etc/systemd/system/mots-fr-autodeploy.timer && \
+sudo /opt/mots-fr/deploy/mots-autodeploy.sh && \
+sudo systemctl daemon-reload && \
+sudo systemctl enable --now mots-fr-autodeploy.timer && \
+sudo systemctl list-timers mots-fr-autodeploy.timer
+```
 
 ### 5.4 手动一键触发部署与升级验证
 
