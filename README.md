@@ -3,6 +3,7 @@
   <h1>Mots · 法语词汇学习站</h1>
   <p><strong>面向中文零基础与比利时日常场景的轻量级法语背词与词典工作台</strong></p>
   <p><em>Zero-pip Python 3.12 + SQLite WAL + React 19 personal French vocabulary &amp; FSRS workspace built for Chinese speakers.</em></p>
+  <p><strong>简体中文</strong> · <a href="./README.en.md">English</a></p>
   <p>
     <img src="https://img.shields.io/badge/Python%203.12-Zero--Pip%20Stdlib-1D3E8A?style=flat-square&logo=python&logoColor=white" alt="Python 3.12 Zero-Pip Stdlib" />
     <img src="https://img.shields.io/badge/Database-SQLite%20WAL-3B6EA5?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite WAL" />
@@ -12,6 +13,7 @@
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-PolyForm--Noncommercial--1.0.0-6B7280?style=flat-square" alt="License: PolyForm-Noncommercial-1.0.0" /></a>
   </p>
   <p>
+    <a href="#preview">界面预览</a> ·
     <a href="#why">为什么做 Mots</a> ·
     <a href="#comparison">同类方案对比</a> ·
     <a href="#features">核心特性</a> ·
@@ -22,6 +24,39 @@
     <a href="#license">许可与数据声明</a>
   </p>
 </div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-workspace-dark.webp" />
+  <img src="./docs/assets/desktop-workspace-light.webp" alt="Mots 桌面端双栏法语词典与 FSRS 工作台" width="100%" />
+</picture>
+
+<a id="preview"></a>
+
+## 📸 界面预览（交互动图 & 暖纸白 / 深墨蓝双主题）
+
+### 核心交互演示（无重音/连字秒搜 · 阴阳性双色与 6 时态 · 静默刷词与 Z 键秒撤销）
+
+![Mots 核心交互动图演示](./docs/assets/mots-demo.gif)
+
+### 桌面端双栏法语词典与 FSRS 工作台
+
+| 暖纸白（日间阅读） | 深墨蓝（夜读护眼） |
+| :---: | :---: |
+| ![Mots 桌面端双栏法语词典与 FSRS 工作台（暖纸白）](./docs/assets/desktop-workspace-light.webp) | ![Mots 桌面端双栏法语词典与 FSRS 工作台（深墨蓝）](./docs/assets/desktop-workspace-dark.webp) |
+
+### 移动端沉浸闪卡（阴阳性双色与全例句朗读）
+
+| 暖纸白（日间阅读） | 深墨蓝（夜读护眼） |
+| :---: | :---: |
+| <img src="./docs/assets/mobile-flashcard-light.webp" alt="Mots 移动端沉浸闪卡（暖纸白）" width="280" /> | <img src="./docs/assets/mobile-flashcard-dark.webp" alt="Mots 移动端沉浸闪卡（深墨蓝）" width="280" /> |
+
+### 26 周塞纳河蓝打卡热力图与全周期累计曲线
+
+| 暖纸白（日间阅读） | 深墨蓝（夜读护眼） |
+| :---: | :---: |
+| ![Mots 26 周塞纳河蓝打卡热力图与全周期累计曲线（暖纸白）](./docs/assets/stats-heatmap-light.webp) | ![Mots 26 周塞纳河蓝打卡热力图与全周期累计曲线（深墨蓝）](./docs/assets/stats-heatmap-dark.webp) |
+
+> 注：截图与动图均使用模拟演示词库、原创矢量插画与模拟学习记录生成，不含真实个人数据。
 
 <a id="why"></a>
 
